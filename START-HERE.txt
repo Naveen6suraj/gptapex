@@ -1,0 +1,75 @@
+ODYSSEUS APEX — START HERE
+==========================
+
+This is a Python web application, not a standalone .EXE file.
+
+EASIEST WAY TO START ON WINDOWS 11
+1. Keep the entire extracted folder together. Do not move individual files.
+2. Double-click START-ODYSSEUS-APEX.bat.
+3. If Windows asks for permission, allow the local Python process.
+4. The first setup needs Python 3.11+ and internet access to install the
+   dependencies listed in requirements.txt. It can take several minutes.
+5. The launcher now imports the real app and checks APEX route registration
+   before setup/server startup. If this fails, it prints the exact missing
+   dependency or import error instead of opening a dead browser link.
+6. Keep the black terminal window open.
+7. When the server is running, open Chrome and visit the main app:
+      http://127.0.0.1:7000
+   Open the dedicated APEX Mission Console here:
+      http://127.0.0.1:7000/api/apex/dashboard
+8. To stop the app, return to the terminal and press Ctrl+C.
+
+MAIN FILES
+- app.py                       FastAPI application entry point
+- launch-windows.ps1            Setup and server launcher
+- START-ODYSSEUS-APEX.bat       Double-click Windows launcher
+- apex\                        APEX mission runtime modules
+- routes\apex_routes.py        APEX API routes and dashboard entry
+- static\apex-dashboard.html   APEX Mission Console page
+- static\apex-dashboard.js     Dashboard actions and API client
+- static\apex-dashboard.css    Dashboard styling
+- requirements.txt             Python dependencies
+
+STARTUP IMPORT CHECK
+The Windows launcher runs scripts\apex-startup-check.py after installing
+dependencies. To run it manually inside the project venv:
+    venv\Scripts\python.exe scripts\apex-startup-check.py
+It verifies that app.py imports and the expected APEX routes are registered.
+
+PRE-FLIGHT DIAGNOSTICS (READ-ONLY)
+Before launching, you can run:
+    py -3 scripts\apex-doctor.py
+This reports Python/dependency status, required application files, port 7000,
+and whether a local Ollama server is reachable. It does not install packages,
+download models, change files, or start the server. A missing Ollama server
+is optional for basic application startup; local AI features need Ollama.
+
+TROUBLESHOOTING
+- If Python is not found, install Python 3.11 or newer from python.org,
+  enable the option to add Python to PATH, then run the launcher again.
+- If dependency installation fails, read the pip error in the terminal.
+- If port 7000 is already in use, open PowerShell in this folder and run:
+    powershell -ExecutionPolicy Bypass -File .\launch-windows.ps1 -Port 7001
+  Then open http://127.0.0.1:7001
+- The browser address will not work until the launcher reports that the
+  server has started. It is local to this computer, not a public website.
+
+LOCAL-FIRST POLICY
+- No paid API or automatic cloud fallback is enabled by the APEX additions.
+- APEX does not download Ollama models. It can use models already installed.
+- Command execution remains behind exact, one-time user approval.
+- Keep the terminal open while using the local app.
+
+IMPORTANT
+This archive is an additive development build based on the supplied Odysseus
+source archive. It has not yet been installed or fully verified on your laptop.
+Back up your existing workspace before integrating or replacing files.
+
+
+RELEASE-CANDIDATE VERIFICATION
+------------------------------
+After the first setup has created the venv, double-click VERIFY-ODYSSEUS-APEX.bat
+to run the APEX regression suite, Python compilation, optional JavaScript syntax
+check, and full startup doctor. Read apex-release-check.json if any check fails.
+A skipped JavaScript check means Node.js was unavailable; it is not a pass.
+This verification does not replace a real browser test or real Ollama inference.

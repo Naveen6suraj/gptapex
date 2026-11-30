@@ -1,0 +1,199 @@
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let selectedId = null;
+  let missions = [];
+  let toastTimer;
+  const api = async (path, options = {}) => {
+    const response = await fetch(`/api/apex${path}`, {
+      credentials: 'same-origin',
+      headers: {'Content-Type': 'application/json', ...(options.headers || {})},
+      ...options,
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.detail || body.message || `Request failed (${response.status})`);
+    return body;
+  };
+  const notify = (message, error = false) => {
+    const el = $('toast'); el.textContent = message; el.classList.toggle('error', error); el.classList.add('show');
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 3800);
+  };
+  const show = (value, note = 'Updated just now') => { $('result').textContent = JSON.stringify(value, null, 2); $('result-note').textContent = note; };
+  const setBusy = (busy) => document.querySelectorAll('.actions button').forEach((b) => { if (selectedId) b.disabled = busy; });
+  const enableActions = (enabled) => document.querySelectorAll('.actions button').forEach((b) => { b.disabled = !enabled; });
+  const renderMissions = () => {
+    const host = $('missions'); host.replaceChildren();
+    if (!missions.length) { const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'No missions yet. Create one to begin.'; host.append(p); return; }
+    missions.forEach((mission) => {
+      const button = document.createElement('button'); button.type = 'button'; button.className = `mission-item${mission.id === selectedId ? ' selected' : ''}`;
+      const title = document.createElement('strong'); title.textContent = mission.title;
+      const meta = document.createElement('span'); meta.className = 'mission-meta';
+      const state = document.createElement('span'); state.textContent = mission.state;
+      const id = document.createElement('span'); id.textContent = mission.id;
+      meta.append(state, id); button.append(title, meta); button.addEventListener('click', () => selectMission(mission.id)); host.append(button);
+    });
+  };
+  const loadMissions = async () => { const data = await api('/missions?limit=100'); missions = data.missions || []; renderMissions(); if (selectedId && missions.some(m => m.id === selectedId)) await selectMission(selectedId, false); };
+  const make = (tag, className, text) => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = String(text);
+    return node;
+  };
+  const renderOperatorControls = (approvals, proposals) => {
+    const host = $('operator-controls'); host.replaceChildren();
+    let visible = 0;
+    (approvals || []).forEach((approval) => {
+      visible += 1;
+      const card = make('article', 'operator-card');
+      card.append(make('h4', '', `Command approval · ${approval.status}`));
+      card.append(make('p', '', `Exact command: ${(approval.argv || []).join(' ')} · Expires: ${approval.expires_at || 'not available'}`));
+      if (approval.result) card.append(make('pre', '', JSON.stringify(approval.result, null, 2)));
+      if (approval.status === 'pending') {
+        const actions = make('div', 'operator-actions');
+        const approve = make('button', 'primary', 'Approve & execute this exact command');
+        approve.addEventListener('click', async () => {
+          if (!window.confirm(`Run this exact command in the mission workspace?\n\n${(approval.argv || []).join(' ')}`)) return;
+          approve.disabled = true;
+          try {
+            const result = await api(`/approvals/${encodeURIComponent(approval.id)}/approve`, {method:'POST'});
+            show(result, 'Approved command execution result'); notify('Approved command finished'); await selectMission(selectedId);
+          } catch (error) { notify(error.message, true); approve.disabled = false; }
+        });
+        actions.append(approve); card.append(actions);
+      }
+      host.append(card);
+    });
+    (proposals || []).forEach((proposal) => {
+      visible += 1;
+      const card = make('article', 'operator-card');
+      card.append(make('h4', '', `Change proposal · ${proposal.status}`));
+      card.append(make('p', '', `File: ${proposal.path} · SHA-256 checked before apply`));
+      card.append(make('pre', '', proposal.diff || 'No diff available'));
+      if (proposal.status === 'pending' || proposal.status === 'applied') {
+        const actions = make('div', 'operator-actions');
+        if (proposal.status === 'pending') {
+          const apply = make('button', 'primary', 'Approve & apply change');
+          apply.addEventListener('click', async () => {
+            if (!window.confirm(`Apply the reviewed change to ${proposal.path}?`)) return;
+            apply.disabled = true;
+            try { const result = await api(`/missions/${selectedId}/changes/${encodeURIComponent(proposal.id)}/approve`, {method:'POST'}); show(result, 'Approved change application'); notify('Change applied with backup retained'); await selectMission(selectedId); }
+            catch (error) { notify(error.message, true); apply.disabled = false; }
+          });
+          actions.append(apply);
+        } else {
+          const rollback = make('button', 'secondary danger', 'Rollback to verified backup');
+          rollback.addEventListener('click', async () => {
+            if (!window.confirm(`Restore the verified backup for ${proposal.path}?`)) return;
+            rollback.disabled = true;
+            try { const result = await api(`/missions/${selectedId}/changes/${encodeURIComponent(proposal.id)}/rollback`, {method:'POST'}); show(result, 'Rollback result'); notify('Verified backup restored'); await selectMission(selectedId); }
+            catch (error) { notify(error.message, true); rollback.disabled = false; }
+          });
+          actions.append(rollback);
+        }
+        card.append(actions);
+      }
+      host.append(card);
+    });
+    if (!visible) host.append(make('p', 'operator-empty', 'No approvals or change proposals for this mission yet.'));
+  };
+  const renderWorkflowTasks = (tasks) => {
+    const host = $('workflow-tasks'); host.replaceChildren();
+    if (!tasks || !tasks.length) { host.append(make('p', 'operator-empty', 'No compiled workflow tasks yet. Generate a plan, then compile it.')); return; }
+    tasks.forEach((task) => {
+      const card = make('article', 'operator-card');
+      card.append(make('h4', '', `${task.parameters?.title || task.step_key} · ${task.status}`));
+      card.append(make('p', '', task.parameters?.description || ''));
+      if (task.parameters?.requires_approval) {
+        card.append(make('p', 'muted', 'This task is marked as requiring approval. Read-only inspection cannot satisfy that approval.'));
+      } else if (task.status === 'queued') {
+        const actions = make('div', 'operator-actions');
+        const inspect = make('button', 'secondary', 'Run explicitly selected read-only file listing');
+        inspect.addEventListener('click', async () => {
+          if (!window.confirm(`Run a read-only file listing for workflow task ${task.parameters?.id}?`)) return;
+          const path = window.prompt('Workspace-relative directory (use . for project root):', '.');
+          if (path === null) return;
+          inspect.disabled = true;
+          try {
+            const result = await api(`/missions/${selectedId}/workflow/execute-inspection`, {method:'POST', body:JSON.stringify({task_id: task.parameters.id, action:'list_files', path})});
+            show(result, 'Read-only workflow task evidence'); notify('Inspection task completed'); await selectMission(selectedId);
+          } catch (error) { notify(error.message, true); inspect.disabled = false; }
+        });
+        actions.append(inspect); card.append(actions);
+      }
+      if (task.result) card.append(make('pre', '', JSON.stringify(task.result, null, 2)));
+      host.append(card);
+    });
+  };
+  const renderAgentReports = (reports) => {
+    const host = $('agent-reports'); host.replaceChildren();
+    if (!reports || !reports.length) { host.append(make('p', 'operator-empty', 'No specialist reports yet. Run an agent to request a local-model analysis.')); return; }
+    [...reports].reverse().forEach((report) => {
+      const card = make('article', 'operator-card');
+      card.append(make('h4', '', `${report.agent_name} · ${report.confidence} confidence`));
+      card.append(make('p', '', report.summary));
+      if (report.findings?.length) card.append(make('pre', '', JSON.stringify(report.findings, null, 2)));
+      if (report.recommendations?.length) card.append(make('p', '', `Recommendations: ${report.recommendations.join(' · ')}`));
+      card.append(make('p', 'muted', `Model: ${report.model} · Advisory only · No tools or execution`));
+      host.append(card);
+    });
+  };
+  const selectMission = async (id, refreshList = true) => {
+    selectedId = id; const data = await api(`/missions/${encodeURIComponent(id)}`); const m = data.mission;
+    $('detail-title').textContent = m.title; $('detail-request').textContent = m.request; $('mission-state').textContent = m.state;
+    $('build-project-index').disabled = false; $('inspect-preview').disabled = false;
+    enableActions(true); $('generate-fix').disabled = false; $('compile-workflow').disabled = false; $('run-specialist').disabled = false; if (refreshList) renderMissions();
+    const [steps, approvals, changes, workflow, agentReports] = await Promise.all([
+      api(`/missions/${id}/steps`).catch(() => ({steps: []})),
+      api(`/missions/${id}/approvals`).catch(() => ({approvals: []})),
+      api(`/missions/${id}/changes`).catch(() => ({proposals: []})),
+      api(`/missions/${id}/workflow`).catch(() => ({tasks: []})),
+      api(`/missions/${id}/agents/reports`).catch(() => ({reports: []})),
+    ]);
+    renderOperatorControls(approvals.approvals, changes.proposals);
+    renderWorkflowTasks(workflow.tasks);
+    renderAgentReports(agentReports.reports);
+    show({mission: m, steps: steps.steps, approvals: approvals.approvals, change_proposals: changes.proposals}, 'Mission record and persisted evidence');
+  };
+  const runAction = async (label, action) => {
+    if (!selectedId) return;
+    setBusy(true);
+    try { const result = await action(); show(result, label); notify(`${label} completed`); await loadMissions(); }
+    catch (error) { notify(error.message, true); show({error: error.message}, 'Action failed'); }
+    finally { setBusy(false); }
+  };
+  $('create-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    try {
+      const created = await api('/missions', {method: 'POST', body: JSON.stringify({title: $('mission-title').value.trim(), request: $('mission-request').value.trim(), workspace: $('workspace').value.trim()})});
+      $('create-form').reset(); await loadMissions(); await selectMission(created.mission.id); notify('Mission created. No project commands were run.');
+    } catch (error) { notify(error.message, true); }
+  });
+  $('refresh').addEventListener('click', () => loadMissions().catch(e => notify(e.message, true)));
+  $('make-plan').addEventListener('click', () => runAction('Local AI plan', () => api(`/missions/${selectedId}/plan`, {method:'POST', body:'{}'})));
+  $('compile-workflow').addEventListener('click', () => runAction('Compiled workflow', () => api(`/missions/${selectedId}/compile-plan`, {method:'POST'})));
+  $('inspect').addEventListener('click', () => runAction('Read-only project inspection', () => api(`/missions/${selectedId}/inspect`, {method:'POST', body:JSON.stringify({actions:[{id:'dashboard_inventory',action:'list_files',path:'.'}]})})));
+  $('review').addEventListener('click', () => runAction('Evidence review', () => api(`/missions/${selectedId}/review`, {method:'POST'})));
+  $('ai-review').addEventListener('click', () => runAction('Local AI review', () => api(`/missions/${selectedId}/ai-review`, {method:'POST',body:'{}'})));
+  $('recommend-tests').addEventListener('click', () => runAction('Test recommendations', () => api(`/missions/${selectedId}/verification/recommendations`, {method:'POST'})));
+  $('build-project-index').addEventListener('click', () => runAction('Project metadata index', () => api(`/missions/${selectedId}/project-index`, {method:'POST'})));
+  $('inspect-preview').addEventListener('click', () => {
+    const url = $('preview-url').value.trim();
+    if (!url) { notify('Enter a local preview URL, such as http://127.0.0.1:3000.', true); return; }
+    runAction('Local preview inspection', () => api(`/missions/${selectedId}/preview/inspect`, {method:'POST', body:JSON.stringify({url})}));
+  });
+  $('run-specialist').addEventListener('click', () => {
+    const agent_id = $('specialist-agent').value;
+    runAction(`${agent_id} specialist report`, () => api(`/missions/${selectedId}/agents/run`, {method:'POST', body:JSON.stringify({agent_id})}));
+  });
+  $('generate-fix').addEventListener('click', () => {
+    const path = $('fix-path').value.trim();
+    const error_evidence = $('fix-error').value.trim();
+    if (!path || !error_evidence) { notify('Enter a project-relative source path and actual error evidence.', true); return; }
+    runAction('Local AI fix proposal', () => api(`/missions/${selectedId}/changes/generate`, {method:'POST', body:JSON.stringify({path, error_evidence})}));
+  });
+  const health = async () => {
+    try { const h = await api('/health'); $('health-dot').classList.add('ok'); $('health-text').textContent = h.ok ? 'APEX API connected' : 'APEX unavailable'; }
+    catch (e) { $('health-dot').classList.add('bad'); $('health-text').textContent = 'APEX API unavailable'; notify(e.message, true); }
+  };
+  enableActions(false); $('build-project-index').disabled = true; $('inspect-preview').disabled = true; $('generate-fix').disabled = true; $('compile-workflow').disabled = true; $('run-specialist').disabled = true; health(); loadMissions().catch(e => notify(e.message, true));
+})();

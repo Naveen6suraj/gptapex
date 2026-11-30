@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Odysseus APEX Mission Console</title>
+  <link rel="stylesheet" href="/api/apex/dashboard.css">
+  <script src="/api/apex/dashboard.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div><div class="eyebrow">ODYSSEUS / ENGINEERING RUNTIME</div><h1>APEX Mission Console</h1><p>Local-first project planning, inspection and verification.</p></div>
+    <div class="status-wrap"><span id="health-dot" class="dot"></span><span id="health-text">Checking runtime…</span></div>
+  </header>
+  <main class="layout">
+    <section class="panel create-panel">
+      <div class="section-heading"><div><div class="eyebrow">NEW WORK</div><h2>Create mission</h2></div></div>
+      <form id="create-form">
+        <label for="mission-title">Mission title</label><input id="mission-title" maxlength="160" required placeholder="e.g. Review my portfolio app">
+        <label for="mission-request">What should APEX help with?</label><textarea id="mission-request" maxlength="12000" rows="4" required placeholder="Describe the goal in plain language"></textarea>
+        <label for="workspace">Project folder on this computer</label><input id="workspace" maxlength="2048" required placeholder="C:\Users\you\Projects\my-app">
+        <button class="primary" type="submit">Create mission</button>
+      </form>
+      <p class="hint">Use a project folder that Odysseus is allowed to access. Creating a mission does not execute commands or modify files.</p>
+    </section>
+    <section class="panel missions-panel">
+      <div class="section-heading"><div><div class="eyebrow">WORK QUEUE</div><h2>Your missions</h2></div><button id="refresh" class="secondary" type="button">Refresh</button></div>
+      <div id="missions" class="mission-list"><p class="muted">Loading missions…</p></div>
+    </section>
+    <section class="panel detail-panel">
+      <div class="section-heading"><div><div class="eyebrow">MISSION WORKSPACE</div><h2 id="detail-title">Select a mission</h2></div><span id="mission-state" class="state">No selection</span></div>
+      <p id="detail-request" class="muted">Choose a mission to inspect its status and available actions.</p>
+      <div class="actions">
+        <button id="make-plan" class="primary" disabled>Generate local AI plan</button>
+        <button id="compile-workflow" class="secondary" disabled>Compile plan into tasks</button>
+        <button id="inspect" class="secondary" disabled>Inspect project files</button>
+        <button id="review" class="secondary" disabled>Review evidence</button>
+        <button id="ai-review" class="secondary" disabled>Run local AI review</button>
+        <button id="recommend-tests" class="secondary" disabled>Recommend tests</button>
+      </div>
+      <div class="panel-subsection">
+        <div class="operator-heading"><h3>Compiled workflow tasks</h3><span class="muted">Read-only actions only · explicit operator selection</span></div>
+        <div id="workflow-tasks" class="operator-controls"><p class="muted">Generate and compile a plan to see tasks here.</p></div>
+      </div>
+      <div class="panel-subsection">
+        <div class="operator-heading"><h3>Project intelligence & local preview</h3><span class="muted">Metadata-only index · loopback preview only</span></div>
+        <button id="build-project-index" class="secondary" type="button" disabled>Index project structure</button>
+        <label for="preview-url">Local development preview URL</label>
+        <input id="preview-url" maxlength="2048" placeholder="http://127.0.0.1:3000" autocomplete="off">
+        <button id="inspect-preview" class="secondary" type="button" disabled>Inspect local preview</button>
+        <p class="hint">The index stores paths, hashes and detected symbols, not source contents. Preview inspection only fetches HTTP/HTML from localhost; it does not run JavaScript or take screenshots.</p>
+        <div id="project-intelligence" class="operator-controls"><p class="muted">Select a mission to index its project or inspect a local preview.</p></div>
+      </div>
+      <div class="panel-subsection">
+        <div class="operator-heading"><h3>Specialist AI agents</h3><span class="muted">Local Ollama · advisory only · no tools</span></div>
+        <label for="specialist-agent">Choose a specialist</label>
+        <select id="specialist-agent">
+          <option value="architect">Architecture Agent</option>
+          <option value="reviewer">Independent Review Agent</option>
+          <option value="debugger">Debugging Agent</option>
+          <option value="tester">Verification Agent</option>
+        </select>
+        <button id="run-specialist" class="secondary" type="button" disabled>Run selected specialist</button>
+        <div id="agent-reports" class="operator-controls"><p class="muted">Select a mission to view specialist reports.</p></div>
+      </div>
+      <div class="fix-generator panel-subsection">
+        <div class="operator-heading"><h3>AI fix proposal</h3><span class="muted">Local model · review before applying</span></div>
+        <label for="fix-path">Existing source file path (relative to project)</label>
+        <input id="fix-path" maxlength="240" placeholder="src/main.py" autocomplete="off">
+        <label for="fix-error">Actual test failure or error output</label>
+        <textarea id="fix-error" maxlength="8000" rows="4" placeholder="Paste the relevant test failure or traceback"></textarea>
+        <button id="generate-fix" class="secondary" type="button" disabled>Generate reviewable fix proposal</button>
+        <p class="hint">The model only creates a proposal. Your source file remains unchanged until you review and approve its diff below.</p>
+      </div>
+      <div class="result-heading"><h3>Mission details & evidence</h3><span id="result-note" class="muted">No activity yet</span></div>
+      <pre id="result" class="result">Mission results will appear here.</pre>
+      <div class="operator-heading"><h3>Approval & change review</h3><span class="muted">Nothing runs or changes until you approve it</span></div>
+      <div id="operator-controls" class="operator-controls"><p class="muted">Select a mission to review pending approvals and proposed changes.</p></div>
+    </section>
+  </main>
+  <footer>Odysseus APEX · Local runtime · No paid API or automatic cloud fallback</footer>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
