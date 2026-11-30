@@ -133,43 +133,58 @@ def main() -> int:
         previous_handlers = list(root_logger.handlers)
         previous_level = root_logger.level
         try:
-            with tempfile.TemporaryDirectory(prefix="odysseus-apex-doctor-") as isolated_data_dir:
-                os.environ["ODYSSEUS_DATA_DIR"] = isolated_data_dir
-                sys.path.insert(0, str(ROOT))
-                module = importlib.import_module("app")
-                application = getattr(module, "app", None)
-                if application is None or not hasattr(application, "routes"):
-                    raise RuntimeError("app.py did not expose a FastAPI-compatible 'app'")
-                paths = {getattr(route, "path", "") for route in application.routes}
-                missing_routes = sorted(REQUIRED_APEX_PATHS - paths)
-                app_import = {"status": "passed" if not missing_routes else "failed",
-                              "route_count": len(application.routes),
-                              "apex_route_count": sum(path.startswith("/api/apex/") for path in paths),
-                              "required_routes_missing": missing_routes,
-                              "isolated_data_directory": True}
-                if missing_routes:
-                    app_import["error"] = "Required APEX routes are not registered"
+            with tempfile.TemporaryDirectory(prefix="odysseus-apex-doctor-", ignore_cleanup_errors=True) as isolated_data_dir:
+                try:
+                    os.environ["ODYSSEUS_DATA_DIR"] = isolated_data_dir
+                    sys.path.insert(0, str(ROOT))
+                    module = importlib.import_module("app")
+                    application = getattr(module, "app", None)
+                    if application is None or not hasattr(application, "routes"):
+                        raise RuntimeError("app.py did not expose a FastAPI-compatible 'app'")
+                    def _collect_paths(routes) -> set[str]:
+                        collected: set[str] = set()
+                        for route in routes:
+                            path = getattr(route, "path", "")
+                            if path:
+                                collected.add(path)
+                            nested = getattr(route, "routes", None)
+                            if nested is None:
+                                inner = getattr(route, "router", None) or getattr(route, "original_router", None)
+                                nested = getattr(inner, "routes", None)
+                            if nested:
+                                collected.update(_collect_paths(nested))
+                        return collected
+
+                    paths = _collect_paths(application.routes)
+                    missing_routes = sorted(REQUIRED_APEX_PATHS - paths)
+                    app_import = {"status": "passed" if not missing_routes else "failed",
+                                  "route_count": len(application.routes),
+                                  "apex_route_count": sum(path.startswith("/api/apex/") for path in paths),
+                                  "required_routes_missing": missing_routes,
+                                  "isolated_data_directory": True}
+                    if missing_routes:
+                        app_import["error"] = "Required APEX routes are not registered"
+                finally:
+                    if previous_data_dir is None:
+                        os.environ.pop("ODYSSEUS_DATA_DIR", None)
+                    else:
+                        os.environ["ODYSSEUS_DATA_DIR"] = previous_data_dir
+                    # app.py replaces root handlers; close its temporary file handler
+                    # before TemporaryDirectory cleanup, then restore caller handlers.
+                    for handler in list(root_logger.handlers):
+                        if handler not in previous_handlers:
+                            root_logger.removeHandler(handler)
+                            try:
+                                handler.close()
+                            except Exception:
+                                pass
+                    for handler in previous_handlers:
+                        if handler not in root_logger.handlers:
+                            root_logger.addHandler(handler)
+                    root_logger.setLevel(previous_level)
         except Exception as exc:
             app_import = {"status": "failed", "error": f"{type(exc).__name__}: {str(exc)[:300]}",
                           "isolated_data_directory": True}
-        finally:
-            if previous_data_dir is None:
-                os.environ.pop("ODYSSEUS_DATA_DIR", None)
-            else:
-                os.environ["ODYSSEUS_DATA_DIR"] = previous_data_dir
-            # app.py replaces root handlers; close its temporary file handler
-            # before TemporaryDirectory cleanup, then restore caller handlers.
-            for handler in list(root_logger.handlers):
-                if handler not in previous_handlers:
-                    root_logger.removeHandler(handler)
-                    try:
-                        handler.close()
-                    except Exception:
-                        pass
-            for handler in previous_handlers:
-                if handler not in root_logger.handlers:
-                    root_logger.addHandler(handler)
-            root_logger.setLevel(previous_level)
     report = {
         "application": "Odysseus APEX preflight",
         "python": {"version": sys.version.split()[0], "executable": sys.executable,

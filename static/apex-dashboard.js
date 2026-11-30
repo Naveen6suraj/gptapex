@@ -18,8 +18,9 @@
     clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 3800);
   };
   const show = (value, note = 'Updated just now') => { $('result').textContent = JSON.stringify(value, null, 2); $('result-note').textContent = note; };
-  const setBusy = (busy) => document.querySelectorAll('.actions button').forEach((b) => { if (selectedId) b.disabled = busy; });
-  const enableActions = (enabled) => document.querySelectorAll('.actions button').forEach((b) => { b.disabled = !enabled; });
+  const missionActionIds = ['make-plan', 'compile-workflow', 'inspect', 'review', 'ai-review', 'recommend-tests', 'cancel-mission', 'build-project-index', 'inspect-preview', 'run-specialist', 'generate-fix'];
+  const setBusy = (busy) => missionActionIds.forEach((id) => { const el = $(id); if (el && selectedId) el.disabled = busy; });
+  const enableActions = (enabled) => missionActionIds.forEach((id) => { const el = $(id); if (el) el.disabled = !enabled; });
   const renderMissions = () => {
     const host = $('missions'); host.replaceChildren();
     if (!missions.length) { const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'No missions yet. Create one to begin.'; host.append(p); return; }
@@ -39,9 +40,49 @@
     if (text !== undefined) node.textContent = String(text);
     return node;
   };
-  const renderOperatorControls = (approvals, proposals) => {
+  const renderProjectIntelligence = (projectIndex, preview) => {
+    const host = $('project-intelligence'); host.replaceChildren();
+    if (!projectIndex && !preview) {
+      host.append(make('p', 'operator-empty', 'No project index or local preview inspected for this mission yet.'));
+      return;
+    }
+    if (projectIndex) {
+      const card = make('article', 'operator-card');
+      const langs = Object.entries(projectIndex.languages || {}).map(([k, v]) => `${k} (${v})`).join(', ') || 'none detected';
+      const manifests = (projectIndex.manifests || []).join(', ') || 'none';
+      card.append(make('h4', '', `Project index · ${projectIndex.file_count || 0} files`));
+      card.append(make('p', '', `Languages: ${langs}`));
+      card.append(make('p', 'muted', `Manifests: ${manifests}`));
+      host.append(card);
+    }
+    if (preview) {
+      const card = make('article', 'operator-card');
+      card.append(make('h4', '', `Local preview · ${preview.ok ? 'OK' : 'Error'} (${preview.status ?? 'n/a'})`));
+      card.append(make('p', '', `URL: ${preview.url || ''} · Title: ${preview.title || '(none)'}`));
+      if (preview.error) card.append(make('p', 'muted', preview.error));
+      host.append(card);
+    }
+  };
+  const renderOperatorControls = (approvals, proposals, recommendations = []) => {
     const host = $('operator-controls'); host.replaceChildren();
     let visible = 0;
+    (recommendations || []).forEach((rec) => {
+      if (!Array.isArray(rec.argv) || !rec.argv.length) return;
+      visible += 1;
+      const card = make('article', 'operator-card');
+      card.append(make('h4', '', `Recommended test · ${rec.id}`));
+      card.append(make('p', '', `Command: ${rec.argv.join(' ')} · ${rec.reason || ''}`));
+      const actions = make('div', 'operator-actions');
+      const prep = make('button', 'secondary', 'Prepare test for approval');
+      prep.addEventListener('click', async () => {
+        prep.disabled = true;
+        try {
+          const result = await api(`/missions/${selectedId}/verification/prepare`, {method:'POST', body:JSON.stringify({recommendation_id: rec.id})});
+          show(result, 'Test command prepared for approval'); notify('Approval request created'); await selectMission(selectedId);
+        } catch (error) { notify(error.message, true); prep.disabled = false; }
+      });
+      actions.append(prep); card.append(actions); host.append(card);
+    });
     (approvals || []).forEach((approval) => {
       visible += 1;
       const card = make('article', 'operator-card');
@@ -140,16 +181,21 @@
   const selectMission = async (id, refreshList = true) => {
     selectedId = id; const data = await api(`/missions/${encodeURIComponent(id)}`); const m = data.mission;
     $('detail-title').textContent = m.title; $('detail-request').textContent = m.request; $('mission-state').textContent = m.state;
-    $('build-project-index').disabled = false; $('inspect-preview').disabled = false;
-    enableActions(true); $('generate-fix').disabled = false; $('compile-workflow').disabled = false; $('run-specialist').disabled = false; if (refreshList) renderMissions();
-    const [steps, approvals, changes, workflow, agentReports] = await Promise.all([
+    enableActions(true);
+    const isTerminal = ['completed', 'partially_completed', 'failed', 'cancelled'].includes(m.state);
+    $('cancel-mission').disabled = isTerminal;
+    if (refreshList) renderMissions();
+    const [steps, approvals, changes, workflow, agentReports, projectIndex] = await Promise.all([
       api(`/missions/${id}/steps`).catch(() => ({steps: []})),
       api(`/missions/${id}/approvals`).catch(() => ({approvals: []})),
       api(`/missions/${id}/changes`).catch(() => ({proposals: []})),
       api(`/missions/${id}/workflow`).catch(() => ({tasks: []})),
       api(`/missions/${id}/agents/reports`).catch(() => ({reports: []})),
+      api(`/missions/${id}/project-index`).catch(() => ({index: null})),
     ]);
-    renderOperatorControls(approvals.approvals, changes.proposals);
+    const recs = (m.metadata && m.metadata.verification_recommendations && m.metadata.verification_recommendations.recommendations) || [];
+    renderProjectIntelligence(projectIndex.index || (m.metadata && m.metadata.project_index), m.metadata && m.metadata.latest_local_preview);
+    renderOperatorControls(approvals.approvals, changes.proposals, recs);
     renderWorkflowTasks(workflow.tasks);
     renderAgentReports(agentReports.reports);
     show({mission: m, steps: steps.steps, approvals: approvals.approvals, change_proposals: changes.proposals}, 'Mission record and persisted evidence');
@@ -169,6 +215,14 @@
     } catch (error) { notify(error.message, true); }
   });
   $('refresh').addEventListener('click', () => loadMissions().catch(e => notify(e.message, true)));
+  $('check-diagnostics').addEventListener('click', async () => {
+    try { const diag = await api('/runtime/diagnostics'); show(diag, 'Runtime & Ollama diagnostics'); notify(diag.ollama?.available ? 'Ollama connected' : 'Ollama unavailable'); }
+    catch (error) { notify(error.message, true); }
+  });
+  $('cancel-mission').addEventListener('click', () => {
+    if (!selectedId || !window.confirm('Cancel this mission?')) return;
+    runAction('Cancel mission', () => api(`/missions/${selectedId}/transition`, {method:'POST', body:JSON.stringify({state:'cancelled', reason:'Cancelled by operator'})}));
+  });
   $('make-plan').addEventListener('click', () => runAction('Local AI plan', () => api(`/missions/${selectedId}/plan`, {method:'POST', body:'{}'})));
   $('compile-workflow').addEventListener('click', () => runAction('Compiled workflow', () => api(`/missions/${selectedId}/compile-plan`, {method:'POST'})));
   $('inspect').addEventListener('click', () => runAction('Read-only project inspection', () => api(`/missions/${selectedId}/inspect`, {method:'POST', body:JSON.stringify({actions:[{id:'dashboard_inventory',action:'list_files',path:'.'}]})})));

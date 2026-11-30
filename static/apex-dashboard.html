@@ -25,7 +25,7 @@
       <p class="hint">Use a project folder that Odysseus is allowed to access. Creating a mission does not execute commands or modify files.</p>
     </section>
     <section class="panel missions-panel">
-      <div class="section-heading"><div><div class="eyebrow">WORK QUEUE</div><h2>Your missions</h2></div><button id="refresh" class="secondary" type="button">Refresh</button></div>
+      <div class="section-heading"><div><div class="eyebrow">WORK QUEUE</div><h2>Your missions</h2></div><div class="actions"><button id="check-diagnostics" class="secondary" type="button">Diagnostics</button><button id="refresh" class="secondary" type="button">Refresh</button></div></div>
       <div id="missions" class="mission-list"><p class="muted">Loading missions…</p></div>
     </section>
     <section class="panel detail-panel">
@@ -38,6 +38,7 @@
         <button id="review" class="secondary" disabled>Review evidence</button>
         <button id="ai-review" class="secondary" disabled>Run local AI review</button>
         <button id="recommend-tests" class="secondary" disabled>Recommend tests</button>
+        <button id="cancel-mission" class="secondary danger" disabled>Cancel mission</button>
       </div>
       <div class="panel-subsection">
         <div class="operator-heading"><h3>Compiled workflow tasks</h3><span class="muted">Read-only actions only · explicit operator selection</span></div>

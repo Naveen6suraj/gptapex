@@ -15,6 +15,21 @@ REQUIRED_APEX_PATHS = {
     "/api/apex/missions/{mission_id}/changes/generate",
 }
 
+def _collect_paths(routes) -> set[str]:
+    collected: set[str] = set()
+    for route in routes:
+        path = getattr(route, "path", "")
+        if path:
+            collected.add(path)
+        nested = getattr(route, "routes", None)
+        if nested is None:
+            inner = getattr(route, "router", None) or getattr(route, "original_router", None)
+            nested = getattr(inner, "routes", None)
+        if nested:
+            collected.update(_collect_paths(nested))
+    return collected
+
+
 def main() -> int:
     sys.path.insert(0, str(ROOT))
     try:
@@ -22,7 +37,7 @@ def main() -> int:
         application = getattr(module, "app", None)
         if application is None or not hasattr(application, "routes"):
             raise RuntimeError("app.py does not expose a FastAPI-compatible app object")
-        paths = {getattr(route, "path", "") for route in application.routes}
+        paths = _collect_paths(application.routes)
         report = {
             "status": "passed",
             "application": "Odysseus",
