@@ -1215,6 +1215,25 @@ FUNCTION_TOOL_SCHEMAS = [
             }
         }
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "manage_localhost",
+            "description": "Start, health-check, list, inspect logs of, or stop a managed localhost development server on 127.0.0.1 in a project folder. Automatically detects FastAPI/uvicorn, Flask, Node, or static HTML servers, picks a free port if needed, captures PID and logs, and verifies HTTP readiness before returning the localhost URL.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["start", "status", "list", "logs", "stop"], "description": "start | status | list | logs | stop"},
+                    "cwd": {"type": "string", "description": "Project directory relative to workspace/data root (for action='start', default '.')"},
+                    "port": {"type": "integer", "description": "Preferred loopback port (optional; auto-selects a free port if omitted or busy)"},
+                    "command": {"type": "string", "description": "Optional explicit startup command (e.g. 'python -m uvicorn app:app --host 127.0.0.1 --port {port}')"},
+                    "health_path": {"type": "string", "description": "HTTP path to probe for readiness (default '/')"},
+                    "server_id": {"type": "string", "description": "Managed server ID (required for status, logs, stop)"}
+                },
+                "required": ["action"]
+            }
+        }
+    },
 ]
 
 

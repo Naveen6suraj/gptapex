@@ -122,6 +122,13 @@ _ROUTING_PATTERNS: tuple[tuple[str, str, Pattern[str]], ...] = tuple(
         ("shell", "imperative shell command request", rf"{_PLEASE}(deploy|build|install|restart|reboot|kill|tail|grep|cat|ls|cd|cp|mv|rm)\b\s+\S+"),
         ("shell", "assistant shell command request", rf"{_ACTION_QUESTION}(deploy|build|install|restart|reboot|kill|tail|grep|cat|ls|cd|cp|mv|rm)\b\s+\S+"),
         ("shell", "system/file check request", r"\b(check|see)\s+(if|whether|what)\s+.{1,40}\b(running|process|service|port|file|exists?)\b"),
+
+        # Software engineering, project creation, debugging, testing, and localhost launch.
+        ("engineering", "assistant project/app creation request", rf"{_ACTION_QUESTION}(?:create|build|make|implement|write|develop|complete|finish|fix|debug|test|repair)\b.{{0,120}}\b(?:app|application|project|website|web\s*app|api|server|backend|frontend|script|program|code|tests?|bug|error)\b"),
+        ("engineering", "imperative project/app creation request", rf"{_PLEASE}(?:create|build|make|implement|develop|complete|finish|scaffold|generate)\s+(?:me\s+)?(?:an?\s+|the\s+)?[\w\s-]{{0,60}}\b(?:app|application|project|website|web\s*app|api|backend|frontend|cli|tool|classifier|detector|model)\b"),
+        ("engineering", "imperative debug/test/fix request", rf"{_PLEASE}(?:fix|debug|repair|run\s+tests?|test)\s+(?:the\s+|this\s+|my\s+)?[\w\s./-]{{1,80}}"),
+        ("localhost", "assistant localhost/server request", rf"{_ACTION_QUESTION}(?:open|start|launch|run|serve|verify|check)\b.{{0,80}}\b(?:localhost|local\s+host|local\s+server|dev\s+server|127\.0\.0\.1)\b"),
+        ("localhost", "imperative localhost/server request", rf"{_PLEASE}(?:open|start|launch|run|serve|boot)\s+(?:me\s+)?(?:the\s+|my\s+)?(?:localhost|local\s+host|local\s+server|dev\s+server|local\s+app)\b"),
     )
 )
 

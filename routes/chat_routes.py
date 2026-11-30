@@ -966,7 +966,14 @@ def setup_chat_routes(
         # the heavy "do things on the computer" tools — otherwise the model
         # tries to shell out for a request that never needed it, then fails
         # (and looks broken when the shell is disabled).
-        if auto_escalated:
+        # Engineering / localhost / shell intents DO need file, terminal, and
+        # localhost tools, so keep them enabled (subject to user privileges).
+        _engineering_auto_escalated = bool(
+            auto_escalated
+            and _tool_intent
+            and _tool_intent.category in {"engineering", "localhost", "shell"}
+        )
+        if auto_escalated and not _engineering_auto_escalated:
             disabled_tools.update({
                 "bash", "python", "read_file", "write_file", "builtin_browser",
             })

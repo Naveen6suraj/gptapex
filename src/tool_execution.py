@@ -171,7 +171,10 @@ def _resolve_tool_path(raw_path: str) -> str:
         return _resolve_tool_path_in_workspace(ws, raw_path)
     if raw_path is None or not str(raw_path).strip():
         raise ValueError("path is required")
-    expanded = os.path.expanduser(str(raw_path).strip())
+    raw_str = str(raw_path).strip()
+    expanded = os.path.expanduser(raw_str)
+    if not os.path.isabs(expanded) and not raw_str.startswith("~"):
+        expanded = os.path.join(_AGENT_WORKDIR, expanded)
     resolved = os.path.realpath(expanded)
 
     if _is_sensitive_path(resolved):

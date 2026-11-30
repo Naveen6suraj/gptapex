@@ -300,10 +300,12 @@ _DOMAIN_RULES = {
 - Odysseus chats are sessions. Use `list_sessions`/`manage_session`; do not shell out looking for chat files.
 - Preserve clickable session links from tool output in your final answer.""",
     "files": """\
-## File rules
-- Use file tools for real disk files. Use document tools only for editor documents.
+## File & autonomous engineering rules
+- When asked to create/build an application or project, do NOT reply with a tutorial or unexecuted code snippets. Actually create a dedicated project directory, write real files with `write_file`, install/verify dependencies, run tests with `bash`/`python`, and fix errors.
+- Use file tools (`write_file`, `edit_file`, `read_file`, `grep`, `glob`, `ls`) for real disk files. Use document tools only for editor documents.
 - Prefer `grep`, `glob`, and `ls` over shell equivalents when available.
-- Use `edit_file`/`write_file` for writes; avoid shell redirection/heredocs for editing files.""",
+- Use `edit_file`/`write_file` for writes; avoid shell redirection/heredocs for editing files.
+- When asked to open/start/launch localhost or a local server, use `manage_localhost` (action='start') to boot and HTTP-verify the real server, then report the exact verified `http://127.0.0.1:<port>` URL and project path. Never claim a file was created or a server is running without a tool result confirming it.""",
     "settings": """\
 ## Settings/API rules
 - Use `manage_settings` for preferences and tool enable/disable.
@@ -328,7 +330,7 @@ _DOMAIN_TOOL_MAP = {
     "notes_calendar_tasks": {"manage_notes", "manage_calendar", "manage_tasks"},
     "ui": {"ui_control"},
     "sessions": {"create_session", "list_sessions", "manage_session", "send_to_session", "search_chats"},
-    "files": {"bash", "python", "read_file", "write_file", "edit_file", "grep", "glob", "ls", "get_workspace", "manage_bg_jobs"},
+    "files": {"bash", "python", "read_file", "write_file", "edit_file", "grep", "glob", "ls", "get_workspace", "manage_bg_jobs", "manage_localhost"},
     "settings": {"manage_settings", "manage_endpoints", "manage_mcp", "manage_webhooks", "manage_tokens", "app_api"},
     "contacts": {"resolve_contact", "manage_contact"},
     "integrations": {"api_call"},
@@ -347,6 +349,11 @@ def _domain_rules_for_tools(tool_names: set) -> list[str]:
 # Each tool section is keyed by tool name(s) it covers.
 # Sections with multiple tools use a tuple key.
 TOOL_SECTIONS = {
+    "manage_localhost": """\
+```manage_localhost
+{"action": "start", "cwd": "<project_dir>", "health_path": "/"}
+```
+Start, health-check (`status`), `list`, inspect `logs`, or `stop` a managed localhost server on `127.0.0.1`. Auto-detects FastAPI/uvicorn, Flask, Node, or static HTML, chooses a free port, captures PID/logs, and verifies HTTP readiness before returning the localhost URL.""",
     "bash": """\
 ```bash
 <shell command>
@@ -1044,17 +1051,18 @@ def _classify_agent_request(messages: List[Dict], last_user: str) -> Dict[str, o
         domains.add("ui")
     if has(r"\b(session|chat history|rename chat|delete chat|archive chat|fork chat|list chats)\b"):
         domains.add("sessions")
-    if has(r"\b(file|folder|directory|repo|git|grep|find in files|read file|edit file|shell|terminal|bash)\b"):
+    if has(r"\b(file|folder|directory|repo|git|grep|find in files|read file|edit file|shell|terminal|bash|localhost|local\s+host|local\s+server|dev\s+server)\b"):
         domains.add("files")
     if has(
-        r"\b(run|execute|test|debug|fix|save|create|edit|read|open)\b.{0,40}\b("
+        r"\b(create|build|make|implement|develop|complete|finish|scaffold|fix|debug|repair|test|launch|start|open|run)\b.{0,60}\b("
+        r"app|application|project|website|web\s*app|api|server|backend|frontend|classifier|detector|localhost|local\s+host|"
         r"python|javascript|typescript|java|c\+\+|cpp|c#|csharp|rust|go|golang|"
-        r"ruby|php|swift|kotlin|bash|shell|html|css|sql|code|script|program|game"
+        r"ruby|php|swift|kotlin|bash|shell|html|css|sql|code|script|program|game|tests?"
         r")\b",
         r"\b("
         r"python|javascript|typescript|java|c\+\+|cpp|c#|csharp|rust|go|golang|"
         r"ruby|php|swift|kotlin|bash|shell|html|css|sql"
-        r")\b.{0,40}\b(file|script|program|app)\b",
+        r")\b.{0,40}\b(file|script|program|app|application|project)\b",
     ):
         domains.add("files")
     # Managing detached bash jobs: "kill the background job", "stop the job",
