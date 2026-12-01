@@ -1,6 +1,7 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   let selectedId = null;
+  let selectedModel = null;
   let missions = [];
   let toastTimer;
   const api = async (path, options = {}) => {
@@ -32,6 +33,78 @@
       const id = document.createElement('span'); id.textContent = mission.id;
       meta.append(state, id); button.append(title, meta); button.addEventListener('click', () => selectMission(mission.id)); host.append(button);
     });
+  };
+  const renderModelInventory = (inv) => {
+    const host = $('model-inventory');
+    if (!host) return;
+    host.replaceChildren();
+    if (!inv || !inv.ollama_online) {
+      host.append(make('p', 'operator-empty', inv?.reason || 'Local Ollama is offline. Start Ollama on http://127.0.0.1:11434 to manage models.'));
+      return;
+    }
+    const selName = inv.currently_selected?.name || selectedModel || null;
+    if (selName) selectedModel = selName;
+    const selCard = make('article', 'operator-card');
+    selCard.append(make('h4', '', 'Currently Selected'));
+    selCard.append(make('p', '', selName ? `${selName} (${inv.currently_selected?.installed ? 'Installed & Ready' : 'Not installed'})` : 'Auto-select best installed model'));
+    host.append(selCard);
+
+    const instCard = make('article', 'operator-card');
+    instCard.append(make('h4', '', `Installed & Ready (${(inv.installed_ready || []).length})`));
+    if (!(inv.installed_ready || []).length) {
+      instCard.append(make('p', 'muted', 'No local Ollama models installed.'));
+    } else {
+      inv.installed_ready.forEach((m) => {
+        const caps = [
+          m.size_gb ? `${m.size_gb} GB` : null,
+          m.quantization || null,
+          m.tools_verified === true ? 'tools verified' : (m.tools_verified === false ? 'no native tools' : null),
+          m.vision_verified === true ? 'vision verified' : null,
+          m.context_length ? `ctx ${m.context_length}` : null,
+          m.hardware_fit || null,
+        ].filter(Boolean).join(' · ');
+        const row = make('div', 'operator-actions');
+        row.append(make('span', '', `${m.name} (${caps})`));
+        const pick = make('button', m.name === selectedModel ? 'primary' : 'secondary', m.name === selectedModel ? 'Selected' : 'Select');
+        pick.type = 'button';
+        pick.addEventListener('click', async () => {
+          pick.disabled = true;
+          try {
+            await api('/models/select', {method: 'POST', body: JSON.stringify({model: m.name, scope: 'global'})});
+            selectedModel = m.name;
+            notify(`Selected model: ${m.name}`);
+            await loadModelInventory();
+          } catch (err) { notify(err.message, true); pick.disabled = false; }
+        });
+        row.append(pick);
+        instCard.append(row);
+      });
+    }
+    host.append(instCard);
+
+    const recCard = make('article', 'operator-card');
+    recCard.append(make('h4', '', 'Recommended for This Hardware'));
+    const hw = inv.hardware_profile || {};
+    recCard.append(make('p', 'muted', `${hw.cpu || 'CPU'} · ${hw.ram_gb || 16} GB RAM · ${hw.gpu || 'GPU'} (${hw.vram_gb || 4} GB VRAM)`));
+    (inv.recommended_for_hardware || []).forEach((r) => {
+      recCard.append(make('p', '', `${r.name} · ${r.installed ? 'Installed & Ready' : 'Not Installed'} · ${r.hardware_fit} · ${r.recommended_for}`));
+    });
+    host.append(recCard);
+
+    const notInstCard = make('article', 'operator-card');
+    notInstCard.append(make('h4', '', `Not Installed (${(inv.not_installed || []).length})`));
+    if (!(inv.not_installed || []).length) {
+      notInstCard.append(make('p', 'muted', 'All hardware-recommended models are installed.'));
+    } else {
+      inv.not_installed.forEach((r) => {
+        notInstCard.append(make('p', '', `${r.name} · ~${r.approx_download_gb} GB download · ${r.hardware_fit} (manual install required)`));
+      });
+    }
+    host.append(notInstCard);
+  };
+  const loadModelInventory = async () => {
+    try { renderModelInventory(await api('/models/inventory')); }
+    catch (err) { const host = $('model-inventory'); if (host) host.textContent = err.message; }
   };
   const loadMissions = async () => { const data = await api('/missions?limit=100'); missions = data.missions || []; renderMissions(); if (selectedId && missions.some(m => m.id === selectedId)) await selectMission(selectedId, false); };
   const make = (tag, className, text) => {
@@ -215,6 +288,7 @@
     } catch (error) { notify(error.message, true); }
   });
   $('refresh').addEventListener('click', () => loadMissions().catch(e => notify(e.message, true)));
+  if ($('refresh-models')) $('refresh-models').addEventListener('click', () => loadModelInventory());
   $('check-diagnostics').addEventListener('click', async () => {
     try { const diag = await api('/runtime/diagnostics'); show(diag, 'Runtime & Ollama diagnostics'); notify(diag.ollama?.available ? 'Ollama connected' : 'Ollama unavailable'); }
     catch (error) { notify(error.message, true); }
@@ -223,11 +297,11 @@
     if (!selectedId || !window.confirm('Cancel this mission?')) return;
     runAction('Cancel mission', () => api(`/missions/${selectedId}/transition`, {method:'POST', body:JSON.stringify({state:'cancelled', reason:'Cancelled by operator'})}));
   });
-  $('make-plan').addEventListener('click', () => runAction('Local AI plan', () => api(`/missions/${selectedId}/plan`, {method:'POST', body:'{}'})));
+  $('make-plan').addEventListener('click', () => runAction('Local AI plan', () => api(`/missions/${selectedId}/plan`, {method:'POST', body:JSON.stringify(selectedModel ? {model: selectedModel} : {})})));
   $('compile-workflow').addEventListener('click', () => runAction('Compiled workflow', () => api(`/missions/${selectedId}/compile-plan`, {method:'POST'})));
   $('inspect').addEventListener('click', () => runAction('Read-only project inspection', () => api(`/missions/${selectedId}/inspect`, {method:'POST', body:JSON.stringify({actions:[{id:'dashboard_inventory',action:'list_files',path:'.'}]})})));
   $('review').addEventListener('click', () => runAction('Evidence review', () => api(`/missions/${selectedId}/review`, {method:'POST'})));
-  $('ai-review').addEventListener('click', () => runAction('Local AI review', () => api(`/missions/${selectedId}/ai-review`, {method:'POST',body:'{}'})));
+  $('ai-review').addEventListener('click', () => runAction('Local AI review', () => api(`/missions/${selectedId}/ai-review`, {method:'POST', body:JSON.stringify(selectedModel ? {model: selectedModel} : {})})));
   $('recommend-tests').addEventListener('click', () => runAction('Test recommendations', () => api(`/missions/${selectedId}/verification/recommendations`, {method:'POST'})));
   $('build-project-index').addEventListener('click', () => runAction('Project metadata index', () => api(`/missions/${selectedId}/project-index`, {method:'POST'})));
   $('inspect-preview').addEventListener('click', () => {
@@ -237,17 +311,17 @@
   });
   $('run-specialist').addEventListener('click', () => {
     const agent_id = $('specialist-agent').value;
-    runAction(`${agent_id} specialist report`, () => api(`/missions/${selectedId}/agents/run`, {method:'POST', body:JSON.stringify({agent_id})}));
+    runAction(`${agent_id} specialist report`, () => api(`/missions/${selectedId}/agents/run`, {method:'POST', body:JSON.stringify(selectedModel ? {agent_id, model: selectedModel} : {agent_id})}));
   });
   $('generate-fix').addEventListener('click', () => {
     const path = $('fix-path').value.trim();
     const error_evidence = $('fix-error').value.trim();
     if (!path || !error_evidence) { notify('Enter a project-relative source path and actual error evidence.', true); return; }
-    runAction('Local AI fix proposal', () => api(`/missions/${selectedId}/changes/generate`, {method:'POST', body:JSON.stringify({path, error_evidence})}));
+    runAction('Local AI fix proposal', () => api(`/missions/${selectedId}/changes/generate`, {method:'POST', body:JSON.stringify(selectedModel ? {path, error_evidence, model: selectedModel} : {path, error_evidence})}));
   });
   const health = async () => {
     try { const h = await api('/health'); $('health-dot').classList.add('ok'); $('health-text').textContent = h.ok ? 'APEX API connected' : 'APEX unavailable'; }
     catch (e) { $('health-dot').classList.add('bad'); $('health-text').textContent = 'APEX API unavailable'; notify(e.message, true); }
   };
-  enableActions(false); $('build-project-index').disabled = true; $('inspect-preview').disabled = true; $('generate-fix').disabled = true; $('compile-workflow').disabled = true; $('run-specialist').disabled = true; health(); loadMissions().catch(e => notify(e.message, true));
+  enableActions(false); health(); loadMissions().catch(e => notify(e.message, true)); loadModelInventory();
 })();

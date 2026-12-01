@@ -57,8 +57,49 @@ class MissionStore:
             CREATE TABLE IF NOT EXISTS missions (
                 id TEXT PRIMARY KEY, title TEXT NOT NULL, request TEXT NOT NULL,
                 workspace TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL, metadata TEXT NOT NULL DEFAULT '{}'
+                updated_at TEXT NOT NULL, metadata TEXT NOT NULL DEFAULT '{}',
+                conversation_id TEXT, project_id TEXT
             );
+            CREATE TABLE IF NOT EXISTS conversation_contexts (
+                conversation_id TEXT PRIMARY KEY,
+                active_project_id TEXT,
+                workspace_path TEXT,
+                active_mission_id TEXT,
+                selected_model TEXT,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS scoped_memories (
+                id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL,
+                project_id TEXT,
+                scope TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_scoped_memories_conv
+                ON scoped_memories(conversation_id, scope, created_at);
+            CREATE INDEX IF NOT EXISTS idx_scoped_memories_proj
+                ON scoped_memories(project_id, scope, created_at);
+            CREATE TABLE IF NOT EXISTS localhost_servers (
+                server_id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL,
+                mission_id TEXT,
+                project_id TEXT,
+                workspace_path TEXT NOT NULL,
+                pid INTEGER NOT NULL,
+                host TEXT NOT NULL DEFAULT '127.0.0.1',
+                port INTEGER NOT NULL,
+                url TEXT NOT NULL,
+                startup_command TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                last_health_check TEXT,
+                process_status TEXT NOT NULL,
+                health_status TEXT NOT NULL,
+                exit_status INTEGER,
+                log_path TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_localhost_servers_conv
+                ON localhost_servers(conversation_id, started_at);
             CREATE TABLE IF NOT EXISTS mission_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, mission_id TEXT NOT NULL,
                 event_type TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -85,18 +126,34 @@ class MissionStore:
             CREATE INDEX IF NOT EXISTS idx_mission_steps_mission
                 ON mission_steps(mission_id, created_at);
             """)
+            cols = {r["name"] for r in db.execute("PRAGMA table_info(missions)").fetchall()}
+            if "conversation_id" not in cols:
+                db.execute("ALTER TABLE missions ADD COLUMN conversation_id TEXT")
+            if "project_id" not in cols:
+                db.execute("ALTER TABLE missions ADD COLUMN project_id TEXT")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_missions_conversation ON missions(conversation_id, updated_at)")
 
-    def create(self, title: str, request: str, workspace: str, metadata: dict | None = None) -> dict:
+    def create(
+        self,
+        title: str,
+        request: str,
+        workspace: str,
+        metadata: dict | None = None,
+        conversation_id: str | None = None,
+        project_id: str | None = None,
+    ) -> dict:
         if not title.strip() or not request.strip() or not workspace.strip():
             raise ValueError("title, request and workspace are required")
         mid, now = "mis_" + uuid.uuid4().hex[:12], _now()
+        conv_id = str(conversation_id).strip() if conversation_id else None
+        proj_id = str(project_id).strip() if project_id else None
         with self._lock, self._connect() as db:
             db.execute(
-                "INSERT INTO missions(id,title,request,workspace,state,created_at,updated_at,metadata) VALUES(?,?,?,?,?,?,?,?)",
+                "INSERT INTO missions(id,title,request,workspace,state,created_at,updated_at,metadata,conversation_id,project_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (mid, title.strip(), request.strip(), str(Path(workspace).resolve()), "queued", now, now,
-                 json.dumps(metadata or {}, ensure_ascii=False)),
+                 json.dumps(metadata or {}, ensure_ascii=False), conv_id, proj_id),
             )
-            self._event(db, mid, "mission_created", {"state": "queued"})
+            self._event(db, mid, "mission_created", {"state": "queued", "conversation_id": conv_id, "project_id": proj_id})
         return self.get(mid)
 
     def _event(self, db, mission_id: str, event_type: str, payload: dict):
@@ -450,11 +507,205 @@ class MissionStore:
         })
         return resumed
 
-    def list(self, limit: int = 100) -> list[dict]:
+    def list(self, limit: int = 100, conversation_id: str | None = None) -> list[dict]:
         limit = max(1, min(int(limit), 500))
         with self._connect() as db:
-            rows = db.execute(
-                "SELECT id,title,request,workspace,state,created_at,updated_at FROM missions ORDER BY created_at DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
+            if conversation_id is not None:
+                rows = db.execute(
+                    "SELECT id,title,request,workspace,state,created_at,updated_at,conversation_id,project_id "
+                    "FROM missions WHERE conversation_id=? ORDER BY created_at DESC LIMIT ?",
+                    (str(conversation_id), limit),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT id,title,request,workspace,state,created_at,updated_at,conversation_id,project_id "
+                    "FROM missions ORDER BY created_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
             return [dict(r) for r in rows]
+
+    # ── Conversation & Project Context Isolation ──
+
+    def get_conversation_context(self, conversation_id: str) -> dict | None:
+        if not conversation_id or not str(conversation_id).strip():
+            return None
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM conversation_contexts WHERE conversation_id=?",
+                (str(conversation_id).strip(),),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def set_conversation_context(
+        self,
+        conversation_id: str,
+        *,
+        active_project_id: str | None = None,
+        workspace_path: str | None = None,
+        active_mission_id: str | None = None,
+        selected_model: str | None = None,
+        clear_missing: bool = False,
+    ) -> dict:
+        cid = str(conversation_id or "").strip()
+        if not cid:
+            raise ValueError("conversation_id is required")
+        now = _now()
+        with self._lock, self._connect() as db:
+            existing = db.execute(
+                "SELECT * FROM conversation_contexts WHERE conversation_id=?", (cid,)
+            ).fetchone()
+            if existing is None:
+                db.execute(
+                    "INSERT INTO conversation_contexts(conversation_id,active_project_id,workspace_path,active_mission_id,selected_model,updated_at) VALUES(?,?,?,?,?,?)",
+                    (cid, active_project_id, workspace_path, active_mission_id, selected_model, now),
+                )
+            else:
+                cur = dict(existing)
+                db.execute(
+                    "UPDATE conversation_contexts SET active_project_id=?,workspace_path=?,active_mission_id=?,selected_model=?,updated_at=? WHERE conversation_id=?",
+                    (
+                        active_project_id if (clear_missing or active_project_id is not None) else cur["active_project_id"],
+                        workspace_path if (clear_missing or workspace_path is not None) else cur["workspace_path"],
+                        active_mission_id if (clear_missing or active_mission_id is not None) else cur["active_mission_id"],
+                        selected_model if (clear_missing or selected_model is not None) else cur["selected_model"],
+                        now,
+                        cid,
+                    ),
+                )
+            row = db.execute("SELECT * FROM conversation_contexts WHERE conversation_id=?", (cid,)).fetchone()
+            return dict(row)
+
+    def add_scoped_memory(
+        self,
+        conversation_id: str,
+        scope: str,
+        content: str,
+        project_id: str | None = None,
+    ) -> dict:
+        if scope not in {"conversation", "project"}:
+            raise ValueError("scope must be 'conversation' or 'project'")
+        if scope == "project" and not (project_id and str(project_id).strip()):
+            raise ValueError("project_id is required for project-scoped memory")
+        mem_id, now = "mem_" + uuid.uuid4().hex[:12], _now()
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT INTO scoped_memories(id,conversation_id,project_id,scope,content,created_at) VALUES(?,?,?,?,?,?)",
+                (mem_id, str(conversation_id).strip(), str(project_id).strip() if project_id else None, scope, str(content), now),
+            )
+            row = db.execute("SELECT * FROM scoped_memories WHERE id=?", (mem_id,)).fetchone()
+            return dict(row)
+
+    def list_scoped_memories(
+        self,
+        conversation_id: str,
+        scope: str | None = None,
+        project_id: str | None = None,
+    ) -> list[dict]:
+        cid = str(conversation_id or "").strip()
+        if not cid:
+            return []
+        with self._connect() as db:
+            if scope == "project":
+                if not project_id:
+                    return []
+                rows = db.execute(
+                    "SELECT * FROM scoped_memories WHERE scope='project' AND project_id=? ORDER BY created_at ASC",
+                    (str(project_id).strip(),),
+                ).fetchall()
+            elif scope == "conversation":
+                rows = db.execute(
+                    "SELECT * FROM scoped_memories WHERE scope='conversation' AND conversation_id=? ORDER BY created_at ASC",
+                    (cid,),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT * FROM scoped_memories WHERE (scope='conversation' AND conversation_id=?) OR (scope='project' AND project_id=?) ORDER BY created_at ASC",
+                    (cid, str(project_id).strip() if project_id else "__none__"),
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    # ── Persistent Localhost Server Registry ──
+
+    def register_server(
+        self,
+        *,
+        server_id: str,
+        conversation_id: str,
+        workspace_path: str,
+        pid: int,
+        host: str,
+        port: int,
+        url: str,
+        startup_command: str,
+        mission_id: str | None = None,
+        project_id: str | None = None,
+        process_status: str = "running",
+        health_status: str = "healthy",
+        log_path: str | None = None,
+    ) -> dict:
+        now = _now()
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT INTO localhost_servers(server_id,conversation_id,mission_id,project_id,workspace_path,pid,host,port,url,startup_command,started_at,last_health_check,process_status,health_status,exit_status,log_path) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
+                (server_id, str(conversation_id), mission_id, project_id, str(workspace_path), int(pid),
+                 host, int(port), url, startup_command, now, now, process_status, health_status, log_path),
+            )
+            row = db.execute("SELECT * FROM localhost_servers WHERE server_id=?", (server_id,)).fetchone()
+            return dict(row)
+
+    def update_server_status(
+        self,
+        server_id: str,
+        *,
+        process_status: str,
+        health_status: str,
+        exit_status: int | None = None,
+    ) -> dict | None:
+        now = _now()
+        with self._lock, self._connect() as db:
+            db.execute(
+                "UPDATE localhost_servers SET process_status=?,health_status=?,exit_status=?,last_health_check=? WHERE server_id=?",
+                (process_status, health_status, exit_status, now, server_id),
+            )
+            row = db.execute("SELECT * FROM localhost_servers WHERE server_id=?", (server_id,)).fetchone()
+            return dict(row) if row else None
+
+    def get_server(self, server_id: str, conversation_id: str | None = None) -> dict | None:
+        with self._connect() as db:
+            if conversation_id is not None:
+                row = db.execute(
+                    "SELECT * FROM localhost_servers WHERE server_id=? AND conversation_id=?",
+                    (server_id, str(conversation_id)),
+                ).fetchone()
+            else:
+                row = db.execute("SELECT * FROM localhost_servers WHERE server_id=?", (server_id,)).fetchone()
+            return dict(row) if row else None
+
+    def list_servers(self, conversation_id: str, project_id: str | None = None) -> list[dict]:
+        with self._connect() as db:
+            if project_id is not None:
+                rows = db.execute(
+                    "SELECT * FROM localhost_servers WHERE conversation_id=? AND project_id=? ORDER BY started_at DESC",
+                    (str(conversation_id), str(project_id)),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT * FROM localhost_servers WHERE conversation_id=? ORDER BY started_at DESC",
+                    (str(conversation_id),),
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_active_server_for_conversation(self, conversation_id: str, project_id: str | None = None) -> dict | None:
+        with self._connect() as db:
+            if project_id is not None:
+                row = db.execute(
+                    "SELECT * FROM localhost_servers WHERE conversation_id=? AND project_id=? AND process_status='running' ORDER BY started_at DESC LIMIT 1",
+                    (str(conversation_id), str(project_id)),
+                ).fetchone()
+            else:
+                row = db.execute(
+                    "SELECT * FROM localhost_servers WHERE conversation_id=? AND process_status='running' ORDER BY started_at DESC LIMIT 1",
+                    (str(conversation_id),),
+                ).fetchone()
+            return dict(row) if row else None

@@ -14,9 +14,17 @@ const API_BASE = window.location.origin;
 const _FOLDER_SVG = '<svg class="workspace-row-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
 let _modal = null;
 let _curPath = '';
+let _activeSessionId = null;
+let _pendingWorkspace = '';
+
+function _wsKey(sid) {
+  return sid ? `odysseus-workspace:${sid}` : '';
+}
 
 export function getWorkspace() {
-  return Storage.get(KEYS.WORKSPACE, '') || '';
+  const sid = _activeSessionId || (window.sessionModule && window.sessionModule.getCurrentSessionId && window.sessionModule.getCurrentSessionId()) || null;
+  if (sid) return Storage.get(_wsKey(sid), '') || '';
+  return _pendingWorkspace || '';
 }
 
 function _basename(p) {
@@ -58,9 +66,30 @@ export function applyMode(_mode) {
 }
 
 export function setWorkspace(path) {
-  if (path) Storage.set(KEYS.WORKSPACE, path);
-  else Storage.remove(KEYS.WORKSPACE);
+  const sid = _activeSessionId || (window.sessionModule && window.sessionModule.getCurrentSessionId && window.sessionModule.getCurrentSessionId()) || null;
+  if (sid) {
+    if (path) Storage.set(_wsKey(sid), path);
+    else Storage.remove(_wsKey(sid));
+  } else {
+    _pendingWorkspace = path || '';
+  }
   syncWorkspaceIndicator(path || '');
+}
+
+export function syncForSession(sessionId) {
+  _activeSessionId = sessionId || null;
+  if (!_activeSessionId) _pendingWorkspace = '';
+  syncWorkspaceIndicator(getWorkspace());
+}
+
+export function promotePendingWorkspace(sessionId) {
+  if (!sessionId) return;
+  _activeSessionId = sessionId;
+  if (_pendingWorkspace) {
+    Storage.set(_wsKey(sessionId), _pendingWorkspace);
+    _pendingWorkspace = '';
+  }
+  syncWorkspaceIndicator(getWorkspace());
 }
 
 /**
@@ -198,6 +227,8 @@ export function closeWorkspaceBrowser() {
 
 export function initWorkspace() {
   // Restore persisted workspace into the pill on load.
+  const api = { initWorkspace, openWorkspaceBrowser, getWorkspace, setWorkspace, vetAndSetWorkspace, clearWorkspace, syncWorkspaceIndicator, applyMode, syncForSession, promotePendingWorkspace };
+  try { window.workspaceModule = api; } catch (_) {}
   syncWorkspaceIndicator(getWorkspace());
   const overflow = document.getElementById('overflow-workspace-btn');
   if (overflow) overflow.addEventListener('click', openWorkspaceBrowser);
@@ -205,4 +236,4 @@ export function initWorkspace() {
   if (pill) pill.addEventListener('click', clearWorkspace);
 }
 
-export default { initWorkspace, openWorkspaceBrowser, getWorkspace, setWorkspace, vetAndSetWorkspace, clearWorkspace, syncWorkspaceIndicator, applyMode };
+export default { initWorkspace, openWorkspaceBrowser, getWorkspace, setWorkspace, vetAndSetWorkspace, clearWorkspace, syncWorkspaceIndicator, applyMode, syncForSession, promotePendingWorkspace };

@@ -102,6 +102,171 @@ class LocalIntelligence:
             }
 
     @staticmethod
+    def _default_hardware_profile(hardware: dict | None = None) -> dict:
+        if isinstance(hardware, dict) and hardware:
+            return dict(hardware)
+        return {
+            "cpu": "AMD Ryzen 5 5600H",
+            "ram_gb": 16.0,
+            "gpu": "NVIDIA RTX 3050 Laptop GPU",
+            "vram_gb": 4.0,
+            "os": "Windows 11",
+        }
+
+    @staticmethod
+    def _estimate_fit(size_bytes: int | None, vram_gb: float, ram_gb: float) -> str:
+        if not size_bytes or size_bytes <= 0:
+            return "unknown"
+        gb = size_bytes / (1024 ** 3)
+        if gb <= max(0.0, vram_gb - 0.6):
+            return f"Fits in {vram_gb:.0f} GB VRAM (~{gb:.2f} GB)"
+        if gb <= max(0.0, ram_gb - 4.0):
+            return f"Partial/CPU+RAM offload (~{gb:.2f} GB > {vram_gb:.0f} GB VRAM)"
+        return f"Exceeds comfortable RAM/VRAM (~{gb:.2f} GB)"
+
+    async def inventory(self, selected_model: str | None = None, hardware: dict | None = None) -> dict:
+        """Return live Ollama model inventory separated into Installed & Ready,
+        Recommended for Hardware, Not Installed, and Currently Selected.
+        Never fabricates installed models or unverified capabilities.
+        """
+        hw = self._default_hardware_profile(hardware)
+        vram_gb = float(hw.get("vram_gb") or 4.0)
+        ram_gb = float(hw.get("ram_gb") or 16.0)
+        installed_ready: list[dict] = []
+        installed_names: set[str] = set()
+        ollama_online = False
+        endpoint = ""
+        error_reason = None
+
+        try:
+            endpoint = _base_url()
+            tags = await self._call(endpoint + "/api/tags", timeout=4.0)
+            ollama_online = True
+            rows = tags.get("models", []) if isinstance(tags, dict) else []
+            for item in rows:
+                if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+                    continue
+                name = item["name"]
+                installed_names.add(name)
+                details = item.get("details") if isinstance(item.get("details"), dict) else {}
+                size_bytes = item.get("size") if isinstance(item.get("size"), int) else None
+                tools_verified = None
+                vision_verified = None
+                context_length = None
+                license_info = None
+                try:
+                    show_data = await self._call(endpoint + "/api/show", {"name": name}, timeout=2.5)
+                    caps = show_data.get("capabilities")
+                    if isinstance(caps, list):
+                        caps_lc = {str(c).lower() for c in caps}
+                        tools_verified = "tools" in caps_lc
+                        vision_verified = "vision" in caps_lc
+                    model_info = show_data.get("model_info")
+                    if isinstance(model_info, dict):
+                        for k, v in model_info.items():
+                            if str(k).endswith(".context_length") and isinstance(v, int):
+                                context_length = v
+                                break
+                    if isinstance(show_data.get("license"), str) and show_data["license"].strip():
+                        license_info = show_data["license"].strip().splitlines()[0][:80]
+                except IntelligenceError:
+                    pass
+                installed_ready.append({
+                    "name": name,
+                    "installed": True,
+                    "status": "installed_ready",
+                    "size_bytes": size_bytes,
+                    "size_gb": round(size_bytes / (1024 ** 3), 2) if size_bytes else None,
+                    "parameter_size": details.get("parameter_size"),
+                    "quantization": details.get("quantization_level"),
+                    "family": details.get("family"),
+                    "tools_verified": tools_verified,
+                    "vision_verified": vision_verified,
+                    "context_length": context_length,
+                    "license": license_info,
+                    "hardware_fit": self._estimate_fit(size_bytes, vram_gb, ram_gb),
+                    "is_selected": bool(selected_model and name == selected_model),
+                })
+        except IntelligenceError as exc:
+            error_reason = str(exc)
+
+        hardware_catalog = [
+            {
+                "name": "qwen2.5-coder:3b",
+                "approx_download_gb": 1.9,
+                "quantization": "Q4_K_M",
+                "recommended_for": "Coding, structured JSON planning, and 4 GB VRAM responsiveness",
+                "hardware_fit": "Fits in 4 GB VRAM (~1.9 GB)",
+            },
+            {
+                "name": "qwen2.5:3b",
+                "approx_download_gb": 1.9,
+                "quantization": "Q4_K_M",
+                "recommended_for": "General reasoning and chat within 4 GB VRAM",
+                "hardware_fit": "Fits in 4 GB VRAM (~1.9 GB)",
+            },
+            {
+                "name": "qwen2.5-coder:1.5b",
+                "approx_download_gb": 1.0,
+                "quantization": "Q4_K_M",
+                "recommended_for": "Low-latency coding with larger context headroom on 4 GB VRAM",
+                "hardware_fit": "Fits easily in 4 GB VRAM (~1.0 GB)",
+            },
+            {
+                "name": "qwen2.5:0.5b",
+                "approx_download_gb": 0.4,
+                "quantization": "Q4_K_M",
+                "recommended_for": "Ultra-fast lightweight fallback (limited reasoning depth)",
+                "hardware_fit": "Minimal VRAM (~0.4 GB)",
+            },
+            {
+                "name": "qwen2.5-coder:7b",
+                "approx_download_gb": 4.7,
+                "quantization": "Q4_K_M",
+                "recommended_for": "Higher coding accuracy (requires partial CPU/RAM offload on 4 GB VRAM)",
+                "hardware_fit": "Partial CPU+RAM offload (~4.7 GB > 4 GB VRAM)",
+            },
+        ]
+
+        recommended_for_hardware: list[dict] = []
+        not_installed: list[dict] = []
+        for entry in hardware_catalog:
+            is_inst = entry["name"] in installed_names
+            rec = {
+                **entry,
+                "installed": is_inst,
+                "status": "installed_ready" if is_inst else "not_installed",
+                "tools_verified": next((m["tools_verified"] for m in installed_ready if m["name"] == entry["name"]), None),
+                "vision_verified": next((m["vision_verified"] for m in installed_ready if m["name"] == entry["name"]), None),
+                "download_requires_approval": not is_inst,
+            }
+            recommended_for_hardware.append(rec)
+            if not is_inst:
+                not_installed.append(rec)
+
+        selected_obj = None
+        if selected_model:
+            matched = next((m for m in installed_ready if m["name"] == selected_model), None)
+            selected_obj = matched or {
+                "name": selected_model,
+                "installed": False,
+                "status": "not_installed" if ollama_online else "ollama_offline",
+            }
+
+        return {
+            "ollama_online": ollama_online,
+            "endpoint": endpoint,
+            "reason": error_reason,
+            "hardware_profile": hw,
+            "currently_selected": selected_obj,
+            "installed_ready": installed_ready,
+            "recommended_for_hardware": recommended_for_hardware,
+            "not_installed": not_installed,
+            "model_downloads_enabled": False,
+            "cloud_fallback_enabled": False,
+        }
+
+    @staticmethod
     def _choose_model(models: list[dict], requested: str | None) -> str:
         names = [m["name"] for m in models if isinstance(m.get("name"), str)]
         if requested:

@@ -1,13 +1,14 @@
-"""Managed localhost development server tool (`manage_localhost`).
+"""Managed localhost development server tool (`manage_localhost`) with persistent registry.
 
-Starts, health-checks, lists, inspects logs of, and stops local development
-servers confined to the active workspace (or agent workdir), binding strictly
-to 127.0.0.1 and verifying real process liveness, listening port, and HTTP
-response before reporting a localhost URL.
+Starts, health-checks, lists, restarts, inspects logs of, and stops local
+development servers confined to the active workspace (or agent workdir), binding
+strictly to 127.0.0.1. Every server is persisted in SQLite (`localhost_servers`)
+and strictly owned by its `conversation_id` (and optional `mission_id` / `project_id`).
 """
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import json
 import os
 import re
@@ -27,6 +28,57 @@ _MANAGED_SERVERS: Dict[str, Dict[str, Any]] = {}
 _SERVERS_LOCK = threading.RLock()
 _MAX_LOG_BYTES = 32_768
 _BLOCKED_COMMAND_TOKENS = frozenset({"rm", "del", "rmdir", "format", "shutdown", "reboot", "curl", "wget"})
+
+
+def _get_store(ctx: dict):
+    from apex.mission_store import MissionStore
+    from src.constants import DATA_DIR
+    db_path = ctx.get("mission_store_path") or (Path(DATA_DIR) / "apex" / "missions.sqlite3")
+    return MissionStore(db_path)
+
+
+def _pid_alive(pid: int) -> bool:
+    if not pid or pid <= 0:
+        return False
+    if os.name == "nt":
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return exit_code.value == STILL_ACTIVE
+            return False
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
+
+
+def _terminate_pid(pid: int) -> None:
+    if not _pid_alive(pid):
+        return
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(int(pid))],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
+        )
+        return
+    import signal
+    try:
+        os.kill(int(pid), signal.SIGTERM)
+        for _ in range(15):
+            if not _pid_alive(pid):
+                return
+            time.sleep(0.2)
+        os.kill(int(pid), signal.SIGKILL)
+    except OSError:
+        pass
 
 
 def _find_free_port(preferred: Optional[int] = None) -> int:
@@ -130,7 +182,7 @@ def _terminate_process(proc: subprocess.Popen) -> None:
             pass
 
 
-def stop_all_for_session(session_id: str) -> int:
+def stop_all_for_session(session_id: str, mission_store_path: str | Path | None = None) -> int:
     stopped = 0
     with _SERVERS_LOCK:
         for sid, rec in list(_MANAGED_SERVERS.items()):
@@ -138,11 +190,28 @@ def stop_all_for_session(session_id: str) -> int:
                 _terminate_process(rec["proc"])
                 rec["stopped"] = True
                 stopped += 1
+    try:
+        store = _get_store({"mission_store_path": mission_store_path} if mission_store_path else {})
+        for row in store.list_servers(session_id):
+            if row.get("process_status") == "running":
+                _terminate_pid(int(row["pid"]))
+                store.update_server_status(row["server_id"], process_status="stopped", health_status="stopped", exit_status=0)
+    except Exception:
+        pass
     return stopped
 
 
 class ManageLocalhostTool:
-    """Start, inspect, health-check, and stop managed localhost servers."""
+    """Start, inspect, health-check, restart, and stop conversation-owned localhost servers."""
+
+    def _check_alive(self, server_id: str, pid: int) -> tuple[bool, Optional[int]]:
+        with _SERVERS_LOCK:
+            mem = _MANAGED_SERVERS.get(server_id)
+        if mem is not None:
+            rc = mem["proc"].poll()
+            return (rc is None), rc
+        alive = _pid_alive(pid)
+        return alive, (None if alive else -1)
 
     async def execute(self, content: str, ctx: dict) -> dict:
         from src.tool_execution import _resolve_search_root
@@ -156,57 +225,115 @@ class ManageLocalhostTool:
             args = {}
 
         action = str(args.get("action") or "start").strip().lower()
-        session_id = str(ctx.get("session_id") or "default")
+        session_id = str(ctx.get("conversation_id") or ctx.get("session_id") or "default")
+        mission_id = ctx.get("mission_id")
+        project_id = args.get("project_id") or ctx.get("project_id")
+        store = _get_store(ctx)
 
         if action == "list":
-            with _SERVERS_LOCK:
-                rows = []
-                for sid, rec in _MANAGED_SERVERS.items():
-                    if rec.get("session_id") != session_id:
-                        continue
-                    alive = rec["proc"].poll() is None
-                    rows.append({
-                        "server_id": sid,
-                        "pid": rec["pid"],
-                        "port": rec["port"],
-                        "url": rec["url"],
-                        "cwd": rec["cwd"],
-                        "alive": alive,
-                        "command": rec["command"],
-                    })
+            rows = []
+            for rec in store.list_servers(session_id, project_id=project_id):
+                alive, rc = self._check_alive(rec["server_id"], int(rec["pid"]))
+                proc_status = "running" if alive else ("stopped" if rec["process_status"] == "stopped" else "exited")
+                listening = _port_open(int(rec["port"])) if alive else False
+                health_status = "healthy" if (alive and listening) else ("stopped" if proc_status == "stopped" else "unhealthy")
+                store.update_server_status(
+                    rec["server_id"],
+                    process_status=proc_status,
+                    health_status=health_status,
+                    exit_status=rc if not alive else None,
+                )
+                rows.append({
+                    "server_id": rec["server_id"],
+                    "conversation_id": rec["conversation_id"],
+                    "mission_id": rec["mission_id"],
+                    "project_id": rec["project_id"],
+                    "workspace_path": rec["workspace_path"],
+                    "pid": rec["pid"],
+                    "port": rec["port"],
+                    "url": rec["url"],
+                    "alive": alive,
+                    "process_status": proc_status,
+                    "health_status": health_status,
+                    "command": rec["startup_command"],
+                })
             return {"output": json.dumps({"servers": rows}, indent=2), "servers": rows, "exit_code": 0}
 
-        if action in {"status", "health", "logs", "stop"}:
+        if action in {"status", "health", "logs", "stop", "restart"}:
             server_id = str(args.get("server_id") or args.get("id") or "").strip()
             if not server_id:
-                return {"error": f"manage_localhost: '{action}' requires server_id", "exit_code": 1}
-            with _SERVERS_LOCK:
-                rec = _MANAGED_SERVERS.get(server_id)
-                if rec is None or rec.get("session_id") != session_id:
-                    return {"error": f"manage_localhost: server '{server_id}' not found in this session", "exit_code": 1}
+                active = store.get_active_server_for_conversation(session_id, project_id=project_id)
+                if active is None:
+                    return {"error": f"manage_localhost: no active server found for conversation '{session_id}'", "exit_code": 1}
+                server_id = active["server_id"]
+
+            rec = store.get_server(server_id, conversation_id=session_id)
+            if rec is None:
+                return {"error": f"manage_localhost: server '{server_id}' not found in conversation '{session_id}'", "exit_code": 1}
 
             if action == "stop":
-                _terminate_process(rec["proc"])
-                rec["stopped"] = True
+                with _SERVERS_LOCK:
+                    mem = _MANAGED_SERVERS.get(server_id)
+                if mem is not None:
+                    _terminate_process(mem["proc"])
+                    mem["stopped"] = True
+                else:
+                    _terminate_pid(int(rec["pid"]))
+                store.update_server_status(server_id, process_status="stopped", health_status="stopped", exit_status=0)
                 return {"output": f"Stopped localhost server {server_id} (PID {rec['pid']}, {rec['url']})", "exit_code": 0}
 
-            alive = rec["proc"].poll() is None
-            tail = _read_log_tail(Path(rec["log_path"]))
-            probe = _http_probe(rec["url"]) if alive and _port_open(rec["port"]) else {"ok": False, "error": "Process exited" if not alive else "Port not listening"}
+            if action == "restart":
+                with _SERVERS_LOCK:
+                    mem = _MANAGED_SERVERS.get(server_id)
+                if mem is not None:
+                    _terminate_process(mem["proc"])
+                    mem["stopped"] = True
+                else:
+                    _terminate_pid(int(rec["pid"]))
+                store.update_server_status(server_id, process_status="stopped", health_status="stopped", exit_status=0)
+                restart_args = {
+                    "action": "start",
+                    "cwd": rec["workspace_path"],
+                    "port": rec["port"],
+                    "command": rec["startup_command"],
+                    "project_id": rec["project_id"],
+                }
+                return await self.execute(json.dumps(restart_args), ctx)
+
+            alive, rc = self._check_alive(server_id, int(rec["pid"]))
+            tail = _read_log_tail(Path(rec["log_path"])) if rec.get("log_path") else ""
+            listening = _port_open(int(rec["port"])) if alive else False
+            probe = await asyncio.to_thread(_http_probe, rec["url"], 2.0) if (alive and listening) else {
+                "ok": False,
+                "error": "Process exited" if not alive else "Port not listening",
+            }
+            proc_status = "running" if alive else ("stopped" if rec["process_status"] == "stopped" else "exited")
+            health_status = "healthy" if (alive and probe.get("ok")) else "unhealthy"
+            store.update_server_status(
+                server_id,
+                process_status=proc_status,
+                health_status=health_status,
+                exit_status=rc if not alive else None,
+            )
             payload = {
                 "server_id": server_id,
+                "conversation_id": rec["conversation_id"],
+                "mission_id": rec["mission_id"],
+                "project_id": rec["project_id"],
+                "workspace_path": rec["workspace_path"],
                 "pid": rec["pid"],
                 "port": rec["port"],
                 "url": rec["url"],
                 "alive": alive,
-                "port_listening": _port_open(rec["port"]) if alive else False,
+                "process_status": proc_status,
+                "port_listening": listening,
                 "health": probe,
                 "log_tail": tail[-4000:],
             }
             return {"output": json.dumps(payload, indent=2), **payload, "exit_code": 0 if alive and probe.get("ok") else 1}
 
         if action != "start":
-            return {"error": f"manage_localhost: unknown action '{action}'. Use start, status, list, logs, or stop.", "exit_code": 1}
+            return {"error": f"manage_localhost: unknown action '{action}'. Use start, status, list, logs, restart, or stop.", "exit_code": 1}
 
         raw_cwd = str(args.get("cwd") or args.get("path") or ".").strip()
         try:
@@ -292,6 +419,8 @@ class ManageLocalhostTool:
                 "command": argv,
             }
 
+        resolved_project_id = str(project_id or cwd.name)
+        cmd_str = " ".join(shlex.quote(a) for a in argv)
         with _SERVERS_LOCK:
             _MANAGED_SERVERS[server_id] = {
                 "server_id": server_id,
@@ -306,9 +435,34 @@ class ManageLocalhostTool:
                 "stopped": False,
             }
 
+        store.register_server(
+            server_id=server_id,
+            conversation_id=session_id,
+            mission_id=mission_id,
+            project_id=resolved_project_id,
+            workspace_path=str(cwd),
+            pid=proc.pid,
+            host="127.0.0.1",
+            port=port,
+            url=url,
+            startup_command=cmd_str,
+            process_status="running",
+            health_status="healthy",
+            log_path=str(log_path),
+        )
+        store.set_conversation_context(
+            session_id,
+            active_project_id=resolved_project_id,
+            workspace_path=str(cwd),
+            active_mission_id=mission_id,
+        )
+
         result = {
             "ok": True,
             "server_id": server_id,
+            "conversation_id": session_id,
+            "mission_id": mission_id,
+            "project_id": resolved_project_id,
             "pid": proc.pid,
             "port": port,
             "url": url,

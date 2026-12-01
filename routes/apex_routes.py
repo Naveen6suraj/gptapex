@@ -28,6 +28,14 @@ class MissionCreate(BaseModel):
     title: str = Field(min_length=1, max_length=160)
     request: str = Field(min_length=1, max_length=12000)
     workspace: str = Field(min_length=1, max_length=2048)
+    conversation_id: str | None = Field(default=None, max_length=120)
+    project_id: str | None = Field(default=None, max_length=160)
+
+
+class ModelSelectRequest(BaseModel):
+    model: str = Field(min_length=1, max_length=160)
+    scope: str = Field(default="global", max_length=32)
+    conversation_id: str | None = Field(default=None, max_length=120)
 
 
 class MissionTransition(BaseModel):
@@ -174,6 +182,55 @@ def setup_apex_routes() -> APIRouter:
         from apex.local_intelligence import LocalIntelligence
         return await LocalIntelligence().status()
 
+    @router.get("/models/inventory")
+    async def models_inventory(request: Request, conversation_id: str | None = None):
+        _require_admin(request)
+        from apex.local_intelligence import LocalIntelligence
+        from src.settings import get_setting
+        selected = None
+        if conversation_id:
+            ctx = _store().get_conversation_context(conversation_id)
+            if ctx and ctx.get("selected_model"):
+                selected = ctx["selected_model"]
+        if not selected:
+            selected = str(get_setting("default_model", "") or "").strip() or None
+        return await LocalIntelligence(timeout=6).inventory(selected_model=selected)
+
+    @router.post("/models/select")
+    async def select_local_model(body: ModelSelectRequest, request: Request):
+        _reject_cross_site(request)
+        _require_admin(request)
+        from apex.local_intelligence import LocalIntelligence
+        inv = await LocalIntelligence(timeout=6).inventory(selected_model=body.model)
+        if not inv["ollama_online"]:
+            raise HTTPException(503, inv.get("reason") or "Local Ollama is unavailable")
+        installed_names = {m["name"] for m in inv["installed_ready"]}
+        if body.model not in installed_names:
+            raise HTTPException(400, f"Model '{body.model}' is not installed locally; APEX will not download it automatically")
+        scope = (body.scope or "global").strip().lower()
+        if scope == "conversation":
+            if not body.conversation_id:
+                raise HTTPException(400, "conversation_id is required for conversation-scoped model selection")
+            ctx = _store().set_conversation_context(body.conversation_id, selected_model=body.model)
+            return {"ok": True, "scope": "conversation", "conversation_id": body.conversation_id, "selected_model": body.model, "context": ctx}
+        from src.settings import update_setting
+        update_setting("default_model", body.model)
+        return {"ok": True, "scope": "global", "selected_model": body.model}
+
+    @router.get("/servers")
+    def list_conversation_servers(request: Request, conversation_id: str, project_id: str | None = None):
+        _require_admin(request)
+        return {"conversation_id": conversation_id, "servers": _store().list_servers(conversation_id, project_id=project_id)}
+
+    @router.get("/conversations/{conversation_id}/context")
+    def get_conversation_context(conversation_id: str, request: Request):
+        _require_admin(request)
+        store = _store()
+        ctx = store.get_conversation_context(conversation_id)
+        servers = store.list_servers(conversation_id)
+        missions = store.list(50, conversation_id=conversation_id)
+        return {"conversation_id": conversation_id, "context": ctx, "servers": servers, "missions": missions}
+
     @router.get("/runtime/diagnostics")
     async def runtime_diagnostics(request: Request):
         _require_admin(request)
@@ -213,16 +270,22 @@ def setup_apex_routes() -> APIRouter:
             raise HTTPException(409, str(exc)) from None
 
     @router.get("/missions")
-    def list_missions(request: Request, limit: int = 100):
+    def list_missions(request: Request, limit: int = 100, conversation_id: str | None = None):
         _require_admin(request)
-        return {"missions": _store().list(limit)}
+        return {"missions": _store().list(limit, conversation_id=conversation_id)}
 
     @router.post("/missions", status_code=201)
     def create_mission(body: MissionCreate, request: Request):
         _reject_cross_site(request)
         _require_admin(request)
         workspace = _workspace(body.workspace)
-        mission = _store().create(body.title, body.request, str(workspace))
+        mission = _store().create(
+            body.title,
+            body.request,
+            str(workspace),
+            conversation_id=body.conversation_id,
+            project_id=body.project_id,
+        )
         return {"mission": mission}
 
     @router.get("/missions/{mission_id}")
