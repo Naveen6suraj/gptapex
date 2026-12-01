@@ -244,6 +244,9 @@ def _resolve_tool_path_in_workspace(workspace: str, raw_path: str) -> str:
 _active_workspace: contextvars.ContextVar = contextvars.ContextVar(
     "agent_active_workspace", default=None
 )
+_active_exec_context: contextvars.ContextVar = contextvars.ContextVar(
+    "agent_active_exec_context", default={}
+)
 
 
 def get_active_workspace() -> Optional[str]:
@@ -535,10 +538,14 @@ async def _direct_fallback(
     }
 
     try:
+        extra_ctx = _active_exec_context.get() or {}
         ctx = {
             "progress_cb": progress_cb,
             "subproc_env": _subproc_env,
             "session_id": session_id,
+            "conversation_id": extra_ctx.get("conversation_id") or session_id,
+            "mission_id": extra_ctx.get("mission_id"),
+            "project_id": extra_ctx.get("project_id"),
             "owner": owner,
         }
 
@@ -578,6 +585,8 @@ async def execute_tool_block(
     progress_cb: Optional[Callable[[Dict], Awaitable[None]]] = None,
     workspace: Optional[str] = None,
     tool_policy: Optional[Any] = None,
+    mission_id: Optional[str] = None,
+    project_id: Optional[str] = None,
 ) -> Tuple[str, Dict]:
     """Execute a single tool block. Returns (description, result_dict).
 
@@ -586,6 +595,11 @@ async def execute_tool_block(
     way out so the binding never leaks to the next tool call.
     """
     token = _active_workspace.set(workspace or None)
+    ctx_token = _active_exec_context.set({
+        "conversation_id": session_id,
+        "mission_id": mission_id,
+        "project_id": project_id,
+    })
     try:
         output = await _execute_tool_block_impl(
             block,
@@ -597,6 +611,7 @@ async def execute_tool_block(
         )
         return output
     finally:
+        _active_exec_context.reset(ctx_token)
         _active_workspace.reset(token)
 
 

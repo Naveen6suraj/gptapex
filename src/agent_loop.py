@@ -2572,6 +2572,8 @@ async def stream_agent_loop(
     uploaded_files: Optional[List[Dict]] = None,
     workload: str = "foreground",
     _is_teacher_run: bool = False,
+    mission_id: Optional[str] = None,
+    project_id: Optional[str] = None,
 ) -> AsyncGenerator[str, None]:
     """Streaming agent loop generator.
 
@@ -3090,6 +3092,15 @@ async def stream_agent_loop(
         suppress_skills=_low_signal_turn,
         active_email=active_email,
     )
+    if workspace and messages and messages[0].get("role") == "system":
+        _proj_label = project_id or (workspace.rstrip("/\\").replace("\\", "/").rsplit("/", 1)[-1] or workspace)
+        messages[0]["content"] += (
+            f"\n\n## Active Conversation Project Context\n"
+            f"- Conversation ID: {session_id or 'default'}\n"
+            f"- Project ID: {_proj_label}\n"
+            f"- Active Workspace (all relative file and localhost paths resolve here): {workspace}\n"
+            f"- Never access, inspect, or launch projects outside this active workspace."
+        )
     if _ody_doc_finetune_mode and not plan_mode and not approved_plan and not guide_only:
         messages = _minimal_odysseus_doc_messages(
             messages,
@@ -4016,6 +4027,8 @@ async def stream_agent_loop(
                             owner=owner,
                             progress_cb=_push_progress,
                             workspace=workspace,
+                            mission_id=mission_id,
+                            project_id=project_id,
                         )
                     finally:
                         # Sentinel so the drainer knows to stop.

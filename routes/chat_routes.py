@@ -1422,6 +1422,26 @@ def setup_chat_routes(
                         _forced_tools = {"web_search", "web_fetch"}
                     elif _search_enabled:
                         _forced_tools = {"web_search", "web_fetch"}
+                    elif _tool_intent and _tool_intent.category in {"engineering", "localhost", "shell"}:
+                        _forced_tools = {"write_file", "edit_file", "read_file", "ls", "bash", "python", "manage_localhost"}
+
+                    _mission_id = None
+                    _project_id = None
+                    try:
+                        from apex.project_routing import resolve_conversation_project
+                        _proj_ctx = resolve_conversation_project(
+                            session_id=session,
+                            message=message if isinstance(message, str) else "",
+                            explicit_workspace=workspace,
+                            model=sess.model,
+                            intent_category=_tool_intent.category if _tool_intent else None,
+                        )
+                        if _proj_ctx.get("workspace"):
+                            workspace = _proj_ctx["workspace"]
+                        _mission_id = _proj_ctx.get("mission_id")
+                        _project_id = _proj_ctx.get("project_id")
+                    except Exception as _proj_err:
+                        logger.warning("Project context routing skipped: %s", _proj_err)
 
                     async for chunk in stream_agent_loop(
                         sess.endpoint_url,
@@ -1446,6 +1466,8 @@ def setup_chat_routes(
                         workspace=workspace or None,
                         forced_tools=_forced_tools,
                         uploaded_files=ctx.uploaded_files,
+                        mission_id=_mission_id,
+                        project_id=_project_id,
                     ):
                         if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]"):
                             try:

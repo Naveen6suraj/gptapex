@@ -83,7 +83,8 @@ class ManageLocalhostTests(unittest.TestCase):
                 (root / "index.html").write_text("<html><head><title>Fake News App</title></head><body><h1>Ready</h1></body></html>", encoding="utf-8")
                 tok = _active_workspace.set(str(root))
                 tool = ManageLocalhostTool()
-                ctx = {"session_id": "test_sess_lh"}
+                db_path = root / "missions.sqlite3"
+                ctx = {"session_id": "test_sess_lh", "mission_store_path": str(db_path)}
                 try:
                     started = await tool.execute(json.dumps({"action": "start", "cwd": "."}), ctx)
                     self.assertEqual(started["exit_code"], 0, started)
@@ -103,7 +104,7 @@ class ManageLocalhostTests(unittest.TestCase):
                     stopped = await tool.execute(json.dumps({"action": "stop", "server_id": sid}), ctx)
                     self.assertEqual(stopped["exit_code"], 0)
                 finally:
-                    stop_all_for_session("test_sess_lh")
+                    stop_all_for_session("test_sess_lh", mission_store_path=db_path)
                     _active_workspace.reset(tok)
 
         asyncio.run(_run())

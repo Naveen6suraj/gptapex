@@ -97,10 +97,47 @@
       notInstCard.append(make('p', 'muted', 'All hardware-recommended models are installed.'));
     } else {
       inv.not_installed.forEach((r) => {
-        notInstCard.append(make('p', '', `${r.name} · ~${r.approx_download_gb} GB download · ${r.hardware_fit} (manual install required)`));
+        const row = make('div', 'operator-actions');
+        row.append(make('span', '', `${r.name} · ~${r.approx_download_gb} GB download · ${r.hardware_fit}`));
+        const installBtn = make('button', 'secondary', 'Install');
+        installBtn.type = 'button';
+        installBtn.addEventListener('click', async () => {
+          if (!window.confirm(`Download and install local Ollama model "${r.name}"?\n\nApproximate download size: ~${r.approx_download_gb} GB\nHardware fit: ${r.hardware_fit}`)) return;
+          installBtn.disabled = true;
+          try {
+            const started = await api('/models/pull', {method: 'POST', body: JSON.stringify({model: r.name, confirmed: true})});
+            notify(`Started installing ${r.name}`);
+            const pollId = started.pull?.pull_id;
+            const poll = async () => {
+              if (!pollId) return;
+              const st = await api(`/models/pull/${encodeURIComponent(pollId)}`);
+              await loadModelInventory();
+              if (st.pull && ['downloading', 'queued'].includes(st.pull.status)) {
+                setTimeout(poll, 1500);
+              } else if (st.pull?.verified_installed) {
+                notify(`${r.name} installed and verified`);
+              } else if (st.pull?.error) {
+                notify(st.pull.error, true);
+              }
+            };
+            setTimeout(poll, 1000);
+          } catch (err) { notify(err.message, true); installBtn.disabled = false; }
+        });
+        row.append(installBtn);
+        notInstCard.append(row);
       });
     }
     host.append(notInstCard);
+
+    const pulls = inv.installation_progress || [];
+    if (pulls.length) {
+      const progCard = make('article', 'operator-card');
+      progCard.append(make('h4', '', 'Installation Progress'));
+      pulls.forEach((p) => {
+        progCard.append(make('p', '', `${p.model} · ${p.status} · ${p.percent || 0}% · ${p.detail || ''}${p.error ? ' · ' + p.error : ''}`));
+      });
+      host.append(progCard);
+    }
   };
   const loadModelInventory = async () => {
     try { renderModelInventory(await api('/models/inventory')); }

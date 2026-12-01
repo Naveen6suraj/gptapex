@@ -1454,6 +1454,52 @@ def setup_model_routes(model_discovery):
                     "offline": True,
                 })
 
+        # Single source of truth with APEX: merge live local Ollama /api/tags
+        # so the main chat model picker never drifts from actual installed models
+        # or relies solely on stale SQLite cached_models.
+        try:
+            from apex.local_intelligence import _base_url, _request_json, IntelligenceError
+            _ollama_base = _base_url()
+            _ollama_chat_url = _ollama_base + "/api/chat"
+            try:
+                _tags = _request_json(_ollama_base + "/api/tags", timeout=2.0)
+                _live_ids = [
+                    str(m.get("name"))
+                    for m in (_tags.get("models") or [])
+                    if isinstance(m, dict) and isinstance(m.get("name"), str)
+                ]
+            except IntelligenceError:
+                _live_ids = None
+
+            if _live_ids is not None:
+                _matched_ollama = False
+                for _it in items:
+                    _u = (_it.get("url") or "").rstrip("/")
+                    if _u in {_ollama_base + "/api/chat", _ollama_base + "/v1/chat/completions"}:
+                        _matched_ollama = True
+                        _it["models"] = _live_ids
+                        _it["models_display"] = [_model_display_name(mid) for mid in _live_ids]
+                        _it["models_extra"] = []
+                        _it["models_extra_display"] = []
+                        _it["offline"] = False
+                if not _matched_ollama and _live_ids:
+                    items.insert(0, {
+                        "host": "127.0.0.1",
+                        "port": 11434,
+                        "url": _ollama_chat_url,
+                        "models": _live_ids,
+                        "models_display": [_model_display_name(mid) for mid in _live_ids],
+                        "models_extra": [],
+                        "models_extra_display": [],
+                        "endpoint_id": "local-ollama",
+                        "endpoint_name": "Local Ollama (Live)",
+                        "category": "local",
+                        "endpoint_kind": "ollama",
+                        "model_type": "llm",
+                    })
+        except Exception:
+            pass
+
         return {"hosts": [], "items": items}
 
     @router.get("/models")

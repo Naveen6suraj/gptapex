@@ -27,7 +27,7 @@ _ACTION_FOLLOWUP = (
     r"(?:can|could|would|will|should)\s+you|"
     r"you\s+(?:can|could|would|will|should|need\s+to|have\s+to))\s+"
 )
-_PLEASE = r"^\s*(?:(?:please|ok(?:ay)?|alright|right|sure|cool|great|thanks)[\s,.!-]+)*"
+_PLEASE = r"^\s*(?:(?:please|ok(?:ay)?|alright|right|sure|cool|great|thanks|hello|hi|hey|then|now|so|well)[\s,.!-]+)*"
 
 _CALENDAR_ACTION = (
     r"(?:add|adding|create|creating|recreate|recreating|schedule|scheduling|"
@@ -37,7 +37,7 @@ _CALENDAR_ACTION = (
 _CALENDAR_THING = r"(?:calendar|calendar\s+(?:entry|item)|event|meeting|appointment|entry|call)"
 _CALENDAR_READ_THING = r"(?:calendar|schedule|events?|meetings?|appointments?|classes?)"
 _EXPLANATORY_PREFIX = re.compile(
-    r"^\s*(?:how\s+(?:do|can)\s+i|can\s+you\s+explain|what\s+about|tell\s+me\s+how|show\s+me\s+how)\b",
+    r"^\s*(?:how\s+(?:do|can)\s+i|can\s+you\s+explain|explain\s+(?:how|what|why)|what\s+about|tell\s+me\s+how|show\s+me\s+how)\b",
     re.I,
 )
 
@@ -128,7 +128,8 @@ _ROUTING_PATTERNS: tuple[tuple[str, str, Pattern[str]], ...] = tuple(
         ("engineering", "imperative project/app creation request", rf"{_PLEASE}(?:create|build|make|implement|develop|complete|finish|scaffold|generate)\s+(?:me\s+)?(?:an?\s+|the\s+)?[\w\s-]{{0,60}}\b(?:app|application|project|website|web\s*app|api|backend|frontend|cli|tool|classifier|detector|model)\b"),
         ("engineering", "imperative debug/test/fix request", rf"{_PLEASE}(?:fix|debug|repair|run\s+tests?|test)\s+(?:the\s+|this\s+|my\s+)?[\w\s./-]{{1,80}}"),
         ("localhost", "assistant localhost/server request", rf"{_ACTION_QUESTION}(?:open|start|launch|run|serve|verify|check)\b.{{0,80}}\b(?:localhost|local\s+host|local\s+server|dev\s+server|127\.0\.0\.1)\b"),
-        ("localhost", "imperative localhost/server request", rf"{_PLEASE}(?:open|start|launch|run|serve|boot)\s+(?:me\s+)?(?:the\s+|my\s+)?(?:localhost|local\s+host|local\s+server|dev\s+server|local\s+app)\b"),
+        ("localhost", "imperative localhost/server request", rf"{_PLEASE}(?:open|start|launch|run|serve|boot)\s+(?:me\s+)?(?:the\s+|my\s+|its\s+)?(?:localhost|local\s+host|local\s+server|dev\s+server|local\s+app)\b"),
+        ("localhost", "localhost status question", r"\bwhat(?:'s| is)\s+(?:my|the)\s+localhost\b|\bopen\s+its\s+localhost\b"),
     )
 )
 

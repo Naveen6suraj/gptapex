@@ -10,10 +10,15 @@ import ipaddress
 import json
 import os
 import re
+import threading
 import urllib.error
 import urllib.request
+import uuid
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
+
+_PULL_JOBS: dict[str, dict[str, Any]] = {}
+_PULL_LOCK = threading.RLock()
 
 
 class IntelligenceError(RuntimeError):
@@ -213,6 +218,27 @@ class LocalIntelligence:
                 "hardware_fit": "Fits easily in 4 GB VRAM (~1.0 GB)",
             },
             {
+                "name": "llama3.2:3b",
+                "approx_download_gb": 2.0,
+                "quantization": "Q4_K_M",
+                "recommended_for": "General chat & instruction following within 4 GB VRAM",
+                "hardware_fit": "Fits in 4 GB VRAM (~2.0 GB)",
+            },
+            {
+                "name": "phi4-mini:3.8b",
+                "approx_download_gb": 2.5,
+                "quantization": "Q4_K_M",
+                "recommended_for": "Compact reasoning & coding (tight context headroom on 4 GB VRAM)",
+                "hardware_fit": "Fits in 4 GB VRAM with bounded context (~2.5 GB)",
+            },
+            {
+                "name": "deepseek-r1:1.5b",
+                "approx_download_gb": 1.1,
+                "quantization": "Q4_K_M",
+                "recommended_for": "Lightweight chain-of-thought reasoning (no native tool calling)",
+                "hardware_fit": "Fits in 4 GB VRAM (~1.1 GB)",
+            },
+            {
                 "name": "qwen2.5:0.5b",
                 "approx_download_gb": 0.4,
                 "quantization": "Q4_K_M",
@@ -220,11 +246,39 @@ class LocalIntelligence:
                 "hardware_fit": "Minimal VRAM (~0.4 GB)",
             },
             {
+                "name": "qwen3.5:4b",
+                "approx_download_gb": 3.4,
+                "quantization": "Q4_K_M",
+                "recommended_for": "Newer Qwen 4B (tight on 4 GB VRAM; may require partial CPU offload)",
+                "hardware_fit": "Partial CPU+RAM offload with context (~3.4 GB)",
+            },
+            {
+                "name": "gemma4:e4b",
+                "approx_download_gb": 5.0,
+                "quantization": "Q4_K_M",
+                "recommended_for": "Multimodal/reasoning (exceeds 4 GB VRAM; requires CPU+RAM offload)",
+                "hardware_fit": "Partial CPU+RAM offload (~5.0 GB > 4 GB VRAM)",
+            },
+            {
+                "name": "deepseek-r1:8b",
+                "approx_download_gb": 4.9,
+                "quantization": "Q4_K_M",
+                "recommended_for": "8B reasoning (exceeds 4 GB VRAM; requires CPU+RAM offload)",
+                "hardware_fit": "Partial CPU+RAM offload (~4.9 GB > 4 GB VRAM)",
+            },
+            {
                 "name": "qwen2.5-coder:7b",
                 "approx_download_gb": 4.7,
                 "quantization": "Q4_K_M",
                 "recommended_for": "Higher coding accuracy (requires partial CPU/RAM offload on 4 GB VRAM)",
                 "hardware_fit": "Partial CPU+RAM offload (~4.7 GB > 4 GB VRAM)",
+            },
+            {
+                "name": "nomic-embed-text:latest",
+                "approx_download_gb": 0.27,
+                "quantization": "F16",
+                "recommended_for": "Local text embeddings only (not a chat/coding model)",
+                "hardware_fit": "Minimal VRAM (~0.27 GB, embeddings only)",
             },
         ]
 
@@ -264,7 +318,133 @@ class LocalIntelligence:
             "not_installed": not_installed,
             "model_downloads_enabled": False,
             "cloud_fallback_enabled": False,
+            "installation_progress": self.list_pulls(),
         }
+
+    @staticmethod
+    def validate_registry_tag(model_name: str) -> dict:
+        name = (model_name or "").strip()
+        if not name or not re.match(r"^[a-zA-Z0-9._-]+(?::[a-zA-Z0-9._-]+)?$", name):
+            return {"valid": False, "reason": f"Invalid Ollama model identifier: {model_name!r}"}
+        repo, tag = (name.split(":", 1) if ":" in name else (name, "latest"))
+        url = f"https://registry.ollama.ai/v2/library/{repo}/manifests/{tag}"
+        req = urllib.request.Request(url, headers={"Accept": "application/vnd.docker.distribution.manifest.v2+json"})
+        try:
+            with urllib.request.urlopen(req, timeout=6.0) as resp:
+                if resp.status != 200:
+                    return {"valid": False, "reason": f"Registry returned HTTP {resp.status} for {name}"}
+                raw = json.loads(resp.read(256_000).decode("utf-8"))
+                layers = raw.get("layers") if isinstance(raw, dict) else None
+                total_bytes = sum(int(l.get("size", 0)) for l in layers if isinstance(l, dict)) if isinstance(layers, list) else 0
+                return {"valid": True, "name": name, "size_bytes": total_bytes or None}
+        except urllib.error.HTTPError as exc:
+            return {"valid": False, "reason": f"Model tag '{name}' not found in Ollama registry (HTTP {exc.code})"}
+        except Exception as exc:
+            return {"valid": False, "reason": f"Could not verify model tag '{name}' in registry: {exc}"}
+
+    @staticmethod
+    def list_pulls() -> list[dict]:
+        with _PULL_LOCK:
+            return [
+                {k: v for k, v in job.items() if k != "_cancel_event"}
+                for job in _PULL_JOBS.values()
+            ]
+
+    @staticmethod
+    def get_pull_status(pull_id: str) -> dict | None:
+        with _PULL_LOCK:
+            job = _PULL_JOBS.get(pull_id)
+            if not job:
+                return None
+            return {k: v for k, v in job.items() if k != "_cancel_event"}
+
+    @staticmethod
+    def cancel_pull(pull_id: str) -> dict | None:
+        with _PULL_LOCK:
+            job = _PULL_JOBS.get(pull_id)
+            if not job:
+                return None
+            ev = job.get("_cancel_event")
+            if ev is not None:
+                ev.set()
+            if job["status"] in {"queued", "downloading"}:
+                job["status"] = "cancelled"
+                job["detail"] = "Cancelled by user"
+            return {k: v for k, v in job.items() if k != "_cancel_event"}
+
+    def start_pull(self, model_name: str, *, verify_registry: bool = True) -> dict:
+        base = _base_url()
+        name = (model_name or "").strip()
+        if verify_registry:
+            check = self.validate_registry_tag(name)
+            if not check.get("valid"):
+                raise IntelligenceError(check.get("reason") or f"Invalid model tag: {name}")
+        pull_id = "pull_" + uuid.uuid4().hex[:10]
+        cancel_ev = threading.Event()
+        with _PULL_LOCK:
+            _PULL_JOBS[pull_id] = {
+                "pull_id": pull_id,
+                "model": name,
+                "status": "downloading",
+                "detail": "Starting pull...",
+                "completed": 0,
+                "total": 0,
+                "percent": 0.0,
+                "verified_installed": False,
+                "error": None,
+                "_cancel_event": cancel_ev,
+            }
+
+        def _worker():
+            try:
+                req = urllib.request.Request(
+                    base + "/api/pull",
+                    data=json.dumps({"name": name, "stream": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                )
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+                with opener.open(req, timeout=600.0) as resp:
+                    for raw_line in resp:
+                        if cancel_ev.is_set():
+                            return
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line:
+                            continue
+                        try:
+                            evt = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if isinstance(evt, dict) and evt.get("error"):
+                            with _PULL_LOCK:
+                                _PULL_JOBS[pull_id]["status"] = "failed"
+                                _PULL_JOBS[pull_id]["error"] = str(evt["error"])
+                            return
+                        completed = int(evt.get("completed") or 0)
+                        total = int(evt.get("total") or 0)
+                        pct = round((completed / total) * 100.0, 1) if total > 0 else 0.0
+                        with _PULL_LOCK:
+                            _PULL_JOBS[pull_id]["detail"] = str(evt.get("status") or "downloading")
+                            if total > 0:
+                                _PULL_JOBS[pull_id]["completed"] = completed
+                                _PULL_JOBS[pull_id]["total"] = total
+                                _PULL_JOBS[pull_id]["percent"] = pct
+                # Verify via /api/tags before marking installed_ready
+                tags = _request_json(base + "/api/tags", timeout=5.0)
+                names = {m.get("name") for m in (tags.get("models") or []) if isinstance(m, dict)}
+                verified = name in names
+                with _PULL_LOCK:
+                    _PULL_JOBS[pull_id]["verified_installed"] = verified
+                    _PULL_JOBS[pull_id]["status"] = "completed" if verified else "failed"
+                    if not verified:
+                        _PULL_JOBS[pull_id]["error"] = f"Pull finished but '{name}' was not found in /api/tags"
+            except Exception as exc:
+                with _PULL_LOCK:
+                    if _PULL_JOBS[pull_id]["status"] != "cancelled":
+                        _PULL_JOBS[pull_id]["status"] = "failed"
+                        _PULL_JOBS[pull_id]["error"] = str(exc)[:240]
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return self.get_pull_status(pull_id)
 
     @staticmethod
     def _choose_model(models: list[dict], requested: str | None) -> str:

@@ -38,6 +38,11 @@ class ModelSelectRequest(BaseModel):
     conversation_id: str | None = Field(default=None, max_length=120)
 
 
+class ModelPullRequest(BaseModel):
+    model: str = Field(min_length=1, max_length=160)
+    confirmed: bool = False
+
+
 class MissionTransition(BaseModel):
     state: str
     reason: str = Field(default="", max_length=1000)
@@ -216,6 +221,47 @@ def setup_apex_routes() -> APIRouter:
         from src.settings import update_setting
         update_setting("default_model", body.model)
         return {"ok": True, "scope": "global", "selected_model": body.model}
+
+    @router.post("/models/pull", status_code=202)
+    def pull_local_model(body: ModelPullRequest, request: Request):
+        _reject_cross_site(request)
+        _require_admin(request)
+        from apex.local_intelligence import LocalIntelligence, IntelligenceError
+        intel = LocalIntelligence(timeout=10)
+        if not body.confirmed:
+            check = intel.validate_registry_tag(body.model)
+            if not check.get("valid"):
+                raise HTTPException(400, check.get("reason") or "Invalid model tag")
+            raise HTTPException(
+                409,
+                f"Explicit confirmation required before downloading '{body.model}' "
+                f"(estimated size: {round((check.get('size_bytes') or 0) / (1024**3), 2)} GB). "
+                "Send confirmed=true after user approval.",
+            )
+        try:
+            job = intel.start_pull(body.model, verify_registry=True)
+            return {"pull": job}
+        except IntelligenceError as exc:
+            raise HTTPException(400, str(exc)) from None
+
+    @router.get("/models/pull/{pull_id}")
+    def get_model_pull_status(pull_id: str, request: Request):
+        _require_admin(request)
+        from apex.local_intelligence import LocalIntelligence
+        job = LocalIntelligence.get_pull_status(pull_id)
+        if not job:
+            raise HTTPException(404, "Pull job not found")
+        return {"pull": job}
+
+    @router.post("/models/pull/{pull_id}/cancel")
+    def cancel_model_pull(pull_id: str, request: Request):
+        _reject_cross_site(request)
+        _require_admin(request)
+        from apex.local_intelligence import LocalIntelligence
+        job = LocalIntelligence.cancel_pull(pull_id)
+        if not job:
+            raise HTTPException(404, "Pull job not found")
+        return {"pull": job}
 
     @router.get("/servers")
     def list_conversation_servers(request: Request, conversation_id: str, project_id: str | None = None):
